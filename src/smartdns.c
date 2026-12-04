@@ -1718,9 +1718,11 @@ static void *_smartdns_trace_server_thread(void *arg)
 
 static int _smartdns_trace_domain_rule(const char *domain, int qtype)
 {
-	pthread_t server_thread;
+	pthread_t server_thread = 0;
+	int server_thread_started = 0;
 	struct domain_rule_resolve_chain chain;
 	int i = 0;
+	int ret = -1;
 
 	/* Trace shares the query pipeline of the server but, like
 	 * --check-domain-rule, must not require exclusive access to the listen
@@ -1730,19 +1732,19 @@ static int _smartdns_trace_domain_rule(const char *domain, int qtype)
 
 	if (_smartdns_init_pre() != 0) {
 		fprintf(stderr, "init failed.\n");
-		return -1;
+		goto errout;
 	}
 
 	if (_smartdns_init() != 0) {
 		fprintf(stderr, "init failed.\n");
-		return -1;
+		goto errout;
 	}
 
 	if (pthread_create(&server_thread, NULL, _smartdns_trace_server_thread, NULL) != 0) {
 		fprintf(stderr, "start server thread failed.\n");
-		return -1;
+		goto errout;
 	}
-	pthread_detach(server_thread);
+	server_thread_started = 1;
 
 	/* give the server loop a moment to come up */
 	usleep(300 * 1000);
@@ -1750,7 +1752,7 @@ static int _smartdns_trace_domain_rule(const char *domain, int qtype)
 	if (dns_server_trace_domain(domain, qtype, &chain) != 0) {
 		printf("TRACE:\n-------------------------\n%s -> trace failed\n-------------------------\n", domain);
 		fflush(stdout);
-		return -1;
+		goto errout;
 	}
 
 	printf("TRACE #%u: %s (rule: %s, pattern: %s)\n-------------------------\n", chain.trace_id, chain.domain,
@@ -1770,7 +1772,19 @@ static int _smartdns_trace_domain_rule(const char *domain, int qtype)
 		_smartdns_print_trace_graph_term(&graph);
 	}
 	fflush(stdout);
-	return 0;
+	ret = 0;
+
+errout:
+	/* Stop the server loop and tear everything down before returning to
+	 * main(): leaving the detached thread (and the plugin) alive while
+	 * main() exits races the process teardown (tlog / config / plugin) and
+	 * segfaults. */
+	dns_server_stop();
+	if (server_thread_started) {
+		pthread_join(server_thread, NULL);
+	}
+	_smartdns_exit();
+	return ret;
 }
 
 #ifdef TEST
@@ -1968,6 +1982,12 @@ int smartdns_main(int argc, char *argv[])
 			printf("unknown record type %s, supported: A AAAA CNAME NS MX SRV TXT SOA PTR HTTPS\n",
 				   check_domain_record_type);
 			return 1;
+		}
+		/* Register the crash handlers early: the normal server path registers
+		 * them further down, which the check/trace path never reaches, and an
+		 * unhandled SIGSEGV would leave no backtrace at all. */
+		if (signal_ignore == 0) {
+			_reg_signal();
 		}
 		return _smartdns_check_domain_rule(check_domain_rule_name, check_domain_rule_clear_cache,
 										   check_domain_rule_query_all_servers, check_qtype);

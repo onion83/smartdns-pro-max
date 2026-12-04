@@ -25,8 +25,11 @@ SmartDNS 是一个运行在本地的 DNS 服务器，接受本地客户端的 DN
 镜像为 multi-arch manifest，`docker pull` 会自动匹配 amd64 / arm64，无需手动选架构：
 
 ```shell
-docker run -d --name smartdns-pro-max \
-  -p 53:53/udp -p 53:53 -p 6080:6080 \
+docker run -d \
+  --name smartdns-pro-max \
+  --restart on-failure \
+  -p 53:53/udp \
+  -p 6080:6080/tcp \
   -v smartdns-data:/smartdns/data \
   -v smartdns-db:/smartdns/db \
   -v smartdns-conf:/etc/smartdns \

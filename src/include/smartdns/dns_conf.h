@@ -351,7 +351,7 @@ struct rule_trace_event_info {
 };
 
 /* Full domain resolution chain: rule matching + actual DNS query results.
- * Populated by dns_conf_resolve_domain(), can be consumed by CLI, plugins, or API. */
+ * Populated by dns_conf_resolve_domain_ex(), can be consumed by CLI, plugins, or API. */
 struct ip_ping_result {
 	char ip[DNS_MAX_CNAME_LEN];                    /* IP address that was pinged */
 	int addr_type;                                 /* 4 = IPv4, 6 = IPv6 */

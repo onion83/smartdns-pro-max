@@ -1734,10 +1734,10 @@ impl API {
 
     /// Check domain rule resolution chain <br>
     /// API: GET /api/config/check-domain-rule?domain=&lt;domain&gt;&amp;clear_cache=1&amp;query_all_servers=1 <br>
-    /// Runs `dns_conf_resolve_domain_ex()` via FFI and returns the full resolution chain as JSON.
-    /// When `trace=1`, runs `dns_server_trace_domain()` instead: a real query is issued
-    /// through the running server pipeline and the rule actions that fired are returned
-    /// as `trace_events` (Inspect Pro Max).
+    /// Runs `dns_server_trace_domain()` via FFI: a real query is issued through the running
+    /// server pipeline and the rule actions that fired are returned as `trace_events`
+    /// (Inspect Pro Max). This is the only resolution path; the `trace` parameter is
+    /// accepted for backward compatibility but ignored.
     /// When `clear_cache=1`, cached entries of the domain are removed first and a fresh
     /// upstream query is made.
     /// When `query_all_servers=1`, all servers (including fallback) are queried and the
@@ -1766,7 +1766,10 @@ impl API {
             Some(v) => v == "1" || v.eq_ignore_ascii_case("true"),
             None => false,
         };
-        let trace = match API::params_get_value::<String>(&params, "trace") {
+        /* Backward compatibility: the frontend always sends trace=1. Both
+         * parameter sets go through dns_server_trace_domain(); the static
+         * resolve path was removed as dead code. */
+        let _trace = match API::params_get_value::<String>(&params, "trace") {
             Some(v) => v == "1" || v.eq_ignore_ascii_case("true"),
             None => false,
         };
@@ -1790,11 +1793,7 @@ impl API {
         };
 
         let ret = API::call_blocking(this, move || {
-            if trace {
-                smartdns::trace_domain_chain(&domain, clear_cache, query_all_servers, qtype)
-            } else {
-                smartdns::resolve_domain_chain(&domain, clear_cache, query_all_servers, qtype)
-            }
+            smartdns::trace_domain_chain(&domain, clear_cache, query_all_servers, qtype)
         })
         .await;
 

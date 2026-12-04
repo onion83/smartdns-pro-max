@@ -2603,11 +2603,6 @@ static void _resolve_check_cache(const char *domain, struct domain_rule_resolve_
 	}
 }
 
-int dns_conf_resolve_domain(const char *domain, struct domain_rule_resolve_chain *chain)
-{
-	return dns_conf_resolve_domain_ex(domain, chain, 0, 0, DNS_T_A);
-}
-
 int dns_conf_resolve_domain_ex(const char *domain, struct domain_rule_resolve_chain *chain, int clear_cache,
 							   int query_all_servers, int qtype)
 {

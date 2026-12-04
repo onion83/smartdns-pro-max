@@ -359,6 +359,12 @@ struct ip_ping_result {
 	int is_timeout;                                /* non-zero if ping timed out */
 };
 
+/* Parse the answer section of a raw wire DNS packet for the requested record
+ * type, filling qr->rdata (comma-separated, human readable), qr->cname and
+ * qr->ttl. A/AAAA records are left to the caller (the rrs API reads them). */
+void dns_conf_parse_wire_answers(const unsigned char *data, int data_len, int qtype,
+								 struct dns_server_query_result *qr);
+
 struct domain_rule_resolve_chain {
 	/* Phase 1: rule matching */
 	char domain[DNS_MAX_CNAME_LEN];                /* queried domain */

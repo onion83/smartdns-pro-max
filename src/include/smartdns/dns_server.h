@@ -62,6 +62,11 @@ struct dns_result {
 	int ip_num;
 	int has_soa;
 	unsigned int ping_time;
+	/* human readable rdata text of the first matching answer record
+	 * (TXT/MX/SRV/...), empty for A/AAAA; valid only during the callback */
+	const char *rdata;
+	/* TTL of the matching answer record, 0 when unknown */
+	unsigned int ttl;
 };
 
 /* query result notify function */

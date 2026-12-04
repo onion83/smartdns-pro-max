@@ -614,6 +614,8 @@ struct _dns_trace_query_ctx {
 	int has_soa;
 	unsigned int ping_time;
 	char ips[DNS_MAX_QUERY_RESULT_IPS_STR];
+	char rdata[DNS_MAX_QUERY_RESULT_IPS_STR];
+	unsigned int ttl;
 };
 
 static void _dns_trace_query_ctx_put(struct _dns_trace_query_ctx *ctx)
@@ -654,8 +656,15 @@ static int _dns_server_trace_result_callback(const struct dns_result *result, vo
 	if (ctx->ips[0] == '\0' && result->ip != NULL) {
 		safe_strncpy(ctx->ips, result->ip, sizeof(ctx->ips));
 	}
+	if (result->rdata != NULL) {
+		safe_strncpy(ctx->rdata, result->rdata, sizeof(ctx->rdata));
+	}
+	ctx->ttl = result->ttl;
 
-	if (result->ping_time == (unsigned int)-1) {
+	if (ctx->rdata[0] != '\0') {
+		rule_trace_add_event(ctx->trace, "done", "answer", "", result->domain, 1, "rcode=%d rdata=%s",
+							 result->rtcode, ctx->rdata);
+	} else if (result->ping_time == (unsigned int)-1) {
 		rule_trace_add_event(ctx->trace, "done", "answer", "", result->domain, 1, "rcode=%d ips=%s has_soa=%d",
 							 result->rtcode, ctx->ips, result->has_soa);
 	} else {
@@ -771,6 +780,8 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 
 	chain->final_rcode = ctx->rtcode;
 	safe_strncpy(chain->final_ips, ctx->ips, sizeof(chain->final_ips));
+	safe_strncpy(chain->final_data, ctx->rdata, sizeof(chain->final_data));
+	chain->final_ttl = ctx->ttl;
 	safe_strncpy(chain->final_from, "trace", sizeof(chain->final_from));
 	chain->final_ping_ms = (ctx->ping_time == (unsigned int)-1) ? 0 : ctx->ping_time / 10;
 

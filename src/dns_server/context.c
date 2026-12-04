@@ -561,6 +561,17 @@ static int _dns_result_callback(struct dns_server_post_context *context)
 					 request->ip_addr[8], request->ip_addr[9], request->ip_addr[10], request->ip_addr[11],
 					 request->ip_addr[12], request->ip_addr[13], request->ip_addr[14], request->ip_addr[15]);
 		}
+	} else {
+		/* Non-IP record types (TXT/MX/SRV/NS/SOA/HTTPS/...): the smartdns
+		 * decoder stores their rdata as opaque wire data, so parse the raw
+		 * answer packet to produce a readable representation. */
+		struct dns_server_query_result qr;
+		memset(&qr, 0, sizeof(qr));
+		if (context->inpacket != NULL && context->inpacket_len > 0) {
+			dns_conf_parse_wire_answers(context->inpacket, context->inpacket_len, request->qtype, &qr);
+		}
+		result.rdata = qr.rdata;
+		result.ttl = qr.ttl;
 	}
 
 	return request->result_callback(&result, request->user_ptr);

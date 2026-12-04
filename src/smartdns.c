@@ -1386,6 +1386,14 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 			_trace_graph_add(g, TG_MAIN, last_main, "nameserver", token);
 		} else if (strcmp(event->stage, "done") == 0) {
 			_trace_token(event->detail, "ips=", token, sizeof(token));
+			if (token[0] == '\0') {
+				/* non-IP record types: show the rdata text after "rdata="
+				 * (it runs to the end of the detail string) */
+				const char *rd = strstr(event->detail, "rdata=");
+				if (rd != NULL && rd[6] != '\0') {
+					snprintf(token, sizeof(token), "%s", rd + 6);
+				}
+			}
 			if (token[0] == '\0' && strstr(event->detail, "has_soa=1") != NULL) {
 				snprintf(token, sizeof(token), "SOA");
 			}

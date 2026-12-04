@@ -2028,8 +2028,8 @@ static int _resolve_wire_read_name(const unsigned char *pkt, int pkt_len, int *p
 
 /* Parse the answer section of a raw wire DNS packet for non-IP record types,
  * filling qr->rdata with a human readable representation of the records. */
-static void _resolve_parse_wire_answers(const unsigned char *data, int data_len, int qtype,
-										struct dns_server_query_result *qr)
+void dns_conf_parse_wire_answers(const unsigned char *data, int data_len, int qtype,
+								 struct dns_server_query_result *qr)
 {
 	int pos = 12;
 	char name[DNS_MAX_CNAME_LEN];
@@ -2327,7 +2327,7 @@ static void _resolve_parse_response(unsigned char *data, int data_len, int qtype
 	 * wire rdata by the smartdns decoder and cannot be read through the rrs
 	 * API. Parse the raw wire packet answer section directly instead. */
 	if (qtype != DNS_T_A && qtype != DNS_T_AAAA) {
-		_resolve_parse_wire_answers(data, data_len, qtype, qr);
+		dns_conf_parse_wire_answers(data, data_len, qtype, qr);
 	}
 }
 

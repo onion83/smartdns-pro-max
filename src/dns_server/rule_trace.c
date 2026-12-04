@@ -171,7 +171,44 @@ void rule_trace_add_event(struct rule_trace *trace, const char *stage, const cha
 	pthread_mutex_unlock(&trace->lock);
 }
 
+void rule_trace_server_result_add(struct rule_trace *trace, const struct rule_trace_server_result *rr)
+{
+	struct rule_trace_server_result *slot = NULL;
+	int i = 0;
+
+	if (trace == NULL || rr == NULL || rr->server[0] == '\0') {
+		return;
+	}
+
+	pthread_mutex_lock(&trace->lock);
+	for (i = 0; i < trace->server_result_count; i++) {
+		slot = &trace->server_results[i];
+		if (strcmp(slot->server, rr->server) != 0) {
+			continue;
+		}
+		if (slot->rcode != -1 || rr->rcode == -1) {
+			/* keep the first reply; retried replies carry no new information */
+			pthread_mutex_unlock(&trace->lock);
+			return;
+		}
+		/* replace a previous error record with the successful reply */
+		*slot = *rr;
+		pthread_mutex_unlock(&trace->lock);
+		return;
+	}
+
+	if (trace->server_result_count >= RULE_TRACE_MAX_SERVERS) {
+		pthread_mutex_unlock(&trace->lock);
+		return;
+	}
+
+	slot = &trace->server_results[trace->server_result_count++];
+	*slot = *rr;
+	pthread_mutex_unlock(&trace->lock);
+}
+
 static const char *_rule_trace_request_rule_name(struct dns_request *request)
+
 {
 	struct dns_name_rule *name_rule = NULL;
 

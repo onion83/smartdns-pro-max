@@ -2260,7 +2260,7 @@ void dns_conf_parse_wire_answers(const unsigned char *data, int data_len, int qt
 	}
 }
 
-static void _resolve_parse_response(unsigned char *data, int data_len, int qtype, struct dns_server_query_result *qr)
+void dns_conf_parse_response(unsigned char *data, int data_len, int qtype, struct dns_server_query_result *qr)
 {
 	unsigned char buf[DNS_IN_PACKSIZE + sizeof(struct dns_packet) + 64];
 	struct dns_packet *packet = (struct dns_packet *)buf;
@@ -2392,7 +2392,7 @@ static void _resolve_query_servers(const char *domain, struct domain_rule_resolv
 			unsigned char response[DNS_IN_PACKSIZE];
 			int rlen = _resolve_udp_query(ip, port, domain, qtype, response, sizeof(response), &qr->ping_ms);
 			if (rlen > 0) {
-				_resolve_parse_response(response, rlen, qtype, qr);
+				dns_conf_parse_response(response, rlen, qtype, qr);
 				/* Keep the raw response packet so the winning result can be
 				 * inserted into the shared DNS cache afterwards. */
 				if (qr->rcode == 0 && resp_data[chain->query_result_num] == NULL) {
@@ -2553,7 +2553,7 @@ static void _resolve_fill_cache_info(struct domain_rule_resolve_chain *chain, st
 	memset(&qr, 0, sizeof(qr));
 	cache_packet = (struct dns_cache_packet *)dns_cache_get_data(dns_cache);
 	if (cache_packet != NULL) {
-		_resolve_parse_response(cache_packet->data, cache_packet->head.size, chain->query_qtype, &qr);
+		dns_conf_parse_response(cache_packet->data, cache_packet->head.size, chain->query_qtype, &qr);
 		dns_cache_data_put((struct dns_cache_data *)cache_packet);
 	}
 

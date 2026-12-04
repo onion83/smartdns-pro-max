@@ -31,6 +31,22 @@ extern "C" {
 
 struct dns_request;
 
+#define RULE_TRACE_MAX_SERVERS DNS_MAX_CHECK_SERVERS
+
+/* One upstream server reply observed while the traced query ran. Collected
+ * from the client resolve callback so a traced query can populate
+ * chain->query_results the same way the synchronous check path does. */
+struct rule_trace_server_result {
+	char server[DNS_SERVER_INFO_STR_LEN];  /* "udp://223.5.5.5", same format as chain->servers */
+	int rcode;                             /* DNS rcode, -1 = error/timeout */
+	char cname[DNS_MAX_CNAME_LEN];
+	char ips[DNS_MAX_QUERY_RESULT_IPS_STR]; /* comma-separated IP addresses */
+	int ip_count;
+	unsigned int ttl;
+	unsigned int ping_ms;                  /* 0: per-server RTT is not observable in the async path */
+	char rdata[DNS_MAX_QUERY_RESULT_IPS_STR];
+};
+
 /* Ordered record of the rule actions that fired for one traced request.
  * Owned by whoever created it; requests hold a reference while attached.
  * Events may be appended from several threads (client callbacks, response
@@ -41,6 +57,8 @@ struct rule_trace {
 	pthread_mutex_t lock;
 	int event_count;
 	struct rule_trace_event_info events[RULE_TRACE_MAX_EVENTS];
+	int server_result_count;
+	struct rule_trace_server_result server_results[RULE_TRACE_MAX_SERVERS];
 };
 
 struct rule_trace *rule_trace_new(void);
@@ -63,6 +81,12 @@ void rule_trace_add(struct dns_request *request, const char *stage, const char *
 /* Record the "match" event summarizing which rule actions the domain rule
  * walk collected for this request. Call once, right after the walk. */
 void rule_trace_match_summary(struct dns_request *request);
+
+/* Record one upstream server reply for a traced query. Replies are keyed by
+ * the server string: a second reply from the same server is ignored, unless
+ * the stored record is an error and the new one succeeded. Safe to call with
+ * a NULL trace; serialized by the trace lock. */
+void rule_trace_server_result_add(struct rule_trace *trace, const struct rule_trace_server_result *rr);
 
 #ifdef __cplusplus
 }

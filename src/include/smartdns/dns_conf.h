@@ -365,6 +365,11 @@ struct ip_ping_result {
 void dns_conf_parse_wire_answers(const unsigned char *data, int data_len, int qtype,
 								 struct dns_server_query_result *qr);
 
+/* Decode a raw wire DNS response into a per-server query result: rcode,
+ * cname, ips/ip_count/ttl for A/AAAA answers and rdata for other record
+ * types. qr->rcode is -1 when the packet cannot be decoded. */
+void dns_conf_parse_response(unsigned char *data, int data_len, int qtype, struct dns_server_query_result *qr);
+
 struct domain_rule_resolve_chain {
 	/* Phase 1: rule matching */
 	char domain[DNS_MAX_CNAME_LEN];                /* queried domain */

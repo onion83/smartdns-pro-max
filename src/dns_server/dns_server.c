@@ -138,6 +138,68 @@ static int _dns_server_resolve_callback_reply_passthrough(struct dns_request *re
 	return _dns_server_reply_passthrough(&context);
 }
 
+/* Record one upstream server reply into the trace's per-server result store,
+ * so a traced query can populate chain->query_results the same way the
+ * synchronous check path does. */
+static void _dns_server_trace_record_server_result(struct dns_request *request, dns_result_type rtype,
+												   struct dns_server_info *server_info, unsigned char *inpacket,
+												   int inpacket_len)
+{
+	struct rule_trace_server_result rr;
+	struct dns_server_query_result qr;
+	const char *prefix = "";
+	char server[DNS_SERVER_INFO_STR_LEN];
+	int port = 0;
+
+	switch (dns_client_get_server_type(server_info)) {
+	case DNS_SERVER_UDP:
+		prefix = "udp://";
+		break;
+	case DNS_SERVER_TCP:
+		prefix = "tcp://";
+		break;
+	case DNS_SERVER_TLS:
+		prefix = "tls://";
+		break;
+	case DNS_SERVER_HTTPS:
+		prefix = "https://";
+		break;
+	case DNS_SERVER_QUIC:
+		prefix = "quic://";
+		break;
+	case DNS_SERVER_HTTP3:
+		prefix = "h3://";
+		break;
+	default:
+		break;
+	}
+
+	port = dns_client_get_server_port(server_info);
+	if (port > 0 && port != DEFAULT_DNS_PORT) {
+		snprintf(server, sizeof(server), "%s%s:%d", prefix, dns_client_get_server_ip(server_info), port);
+	} else {
+		snprintf(server, sizeof(server), "%s%s", prefix, dns_client_get_server_ip(server_info));
+	}
+
+	memset(&rr, 0, sizeof(rr));
+	safe_strncpy(rr.server, server, sizeof(rr.server));
+
+	if (rtype == DNS_QUERY_RESULT && inpacket != NULL && inpacket_len > 0) {
+		memset(&qr, 0, sizeof(qr));
+		dns_conf_parse_response(inpacket, inpacket_len, request->qtype, &qr);
+		rr.rcode = qr.rcode;
+		safe_strncpy(rr.cname, qr.cname, sizeof(rr.cname));
+		safe_strncpy(rr.ips, qr.ips, sizeof(rr.ips));
+		rr.ip_count = qr.ip_count;
+		rr.ttl = qr.ttl;
+		safe_strncpy(rr.rdata, qr.rdata, sizeof(rr.rdata));
+	} else {
+		rr.rcode = -1;
+	}
+
+	rule_trace_server_result_add(request->trace, &rr);
+}
+
 static int dns_server_resolve_callback(const char *domain, dns_result_type rtype, struct dns_server_info *server_info,
 									   struct dns_packet *packet, unsigned char *inpacket, int inpacket_len,
 									   void *user_ptr)
@@ -157,6 +219,13 @@ static int dns_server_resolve_callback(const char *domain, dns_result_type rtype
 	} else if (rtype == DNS_QUERY_ERR) {
 		rule_trace_add(request, "query", "server", 0, "%s:%d error", dns_client_get_server_ip(server_info),
 					   dns_client_get_server_port(server_info));
+	}
+
+	/* Dualstack selection spawns a companion request for the opposite address
+	 * family sharing this trace: its replies must not pollute the per-server
+	 * results of the queried record type. */
+	if (!request->dualstack_selection_query && request->trace != NULL && server_info != NULL) {
+		_dns_server_trace_record_server_result(request, rtype, server_info, inpacket, inpacket_len);
 	}
 
 	if (rtype == DNS_QUERY_RESULT) {
@@ -863,6 +932,23 @@ copy_out:
 
 		chain->trace_id = trace->id;
 		chain->trace_event_num = 0;
+		/* Per-server replies collected during the traced query: the UI table
+		 * shows the same per-server breakdown as the synchronous check path. */
+		for (i = 0; i < trace->server_result_count && i < DNS_MAX_CHECK_SERVERS; i++) {
+			const struct rule_trace_server_result *sr = &trace->server_results[i];
+			struct dns_server_query_result *qr = &chain->query_results[chain->query_result_num];
+
+			/* chain was zeroed at entry */
+			safe_strncpy(qr->server, sr->server, sizeof(qr->server));
+			qr->rcode = sr->rcode;
+			safe_strncpy(qr->cname, sr->cname, sizeof(qr->cname));
+			safe_strncpy(qr->ips, sr->ips, sizeof(qr->ips));
+			qr->ip_count = sr->ip_count;
+			qr->ttl = sr->ttl;
+			qr->ping_ms = sr->ping_ms;
+			safe_strncpy(qr->rdata, sr->rdata, sizeof(qr->rdata));
+			chain->query_result_num++;
+		}
 		/* The result callback fires during cache/hosts processing, before the
 		 * terminal cache/hosts event is recorded; a plain copy would put
 		 * "done" before "cache". Keep main-path events first, "done" last. */

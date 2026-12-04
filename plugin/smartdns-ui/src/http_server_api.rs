@@ -1791,7 +1791,7 @@ impl API {
 
         let ret = API::call_blocking(this, move || {
             if trace {
-                smartdns::trace_domain_chain(&domain, qtype)
+                smartdns::trace_domain_chain(&domain, clear_cache, query_all_servers, qtype)
             } else {
                 smartdns::resolve_domain_chain(&domain, clear_cache, query_all_servers, qtype)
             }

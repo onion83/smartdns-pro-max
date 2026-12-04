@@ -70,7 +70,7 @@ static int check_domain_rule_clear_cache = 0;
 static int check_domain_rule_query_all_servers = 0;
 static char *check_domain_record_type = NULL;
 
-static int _smartdns_trace_domain_rule(const char *domain, int qtype);
+static int _smartdns_trace_domain_rule(const char *domain, int qtype, int clear_cache, int query_all_servers);
 
 /* Map a record type name (A, AAAA, MX, ...) to its DNS type id. Returns 0 for
  * unknown names. */
@@ -1257,7 +1257,7 @@ static int _smartdns_check_domain_rule(const char *domain, int clear_cache, int 
 	 * events plus the DAG graphs. Failures here do not fail the check. */
 	printf("\n");
 	fflush(stdout);
-	_smartdns_trace_domain_rule(domain, qtype);
+	_smartdns_trace_domain_rule(domain, qtype, clear_cache, query_all_servers);
 	return 0;
 }
 
@@ -1735,7 +1735,7 @@ static void *_smartdns_trace_server_thread(void *arg)
 	return NULL;
 }
 
-static int _smartdns_trace_domain_rule(const char *domain, int qtype)
+static int _smartdns_trace_domain_rule(const char *domain, int qtype, int clear_cache, int query_all_servers)
 {
 	pthread_t server_thread = 0;
 	int server_thread_started = 0;
@@ -1768,7 +1768,7 @@ static int _smartdns_trace_domain_rule(const char *domain, int qtype)
 	/* give the server loop a moment to come up */
 	usleep(300 * 1000);
 
-	if (dns_server_trace_domain(domain, qtype, &chain) != 0) {
+	if (dns_server_trace_domain(domain, qtype, &chain, clear_cache, query_all_servers) != 0) {
 		printf("TRACE:\n-------------------------\n%s -> trace failed\n-------------------------\n", domain);
 		fflush(stdout);
 		goto errout;

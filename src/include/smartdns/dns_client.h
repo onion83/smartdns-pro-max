@@ -121,6 +121,8 @@ struct dns_query_options {
 	struct dns_opt_ecs ecs_dns;
 	struct dns_query_ecs_ip ecs_ip;
 	const char *conf_group_name;
+	/* include fallback-flagged servers on the first send */
+	int query_all_servers;
 };
 
 /* query domain */

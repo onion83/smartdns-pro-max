@@ -1185,7 +1185,15 @@ extern "C" {
 /// Calls C `dns_server_trace_domain()` via FFI: a real query is issued with
 /// rule tracing enabled, and the rule actions that actually fired are
 /// returned as JSON in firing order. The server must be running.
-pub fn trace_domain_chain(domain: &str, qtype: i32) -> Result<serde_json::Value, String> {
+/// With `clear_cache`, cached entries of the domain are removed first.
+/// With `query_all_servers`, fallback servers are queried too and the
+/// result is not written to the cache.
+pub fn trace_domain_chain(
+    domain: &str,
+    clear_cache: bool,
+    query_all_servers: bool,
+    qtype: i32,
+) -> Result<serde_json::Value, String> {
     let domain_cstr = CString::new(domain).map_err(|e| e.to_string())?;
     unsafe {
         let mut chain: DomainRuleResolveChain = std::mem::zeroed();
@@ -1197,6 +1205,8 @@ pub fn trace_domain_chain(domain: &str, qtype: i32) -> Result<serde_json::Value,
             domain_cstr.as_ptr(),
             qtype,
             &mut chain as *mut DomainRuleResolveChain as *mut smartdns_c::domain_rule_resolve_chain,
+            if clear_cache { 1 } else { 0 },
+            if query_all_servers { 1 } else { 0 },
         );
         if ret != 0 {
             return Err(format!("dns_server_trace_domain failed for '{}'", domain));

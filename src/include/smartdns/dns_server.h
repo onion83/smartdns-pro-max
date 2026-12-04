@@ -33,6 +33,8 @@ struct dns_server_query_option {
 	unsigned long ecs_enable_flag;
 	struct dns_opt_ecs ecs_dns;
 	struct dns_query_ecs_ip ecs_ip;
+	/* Include fallback-flagged servers on the first send; result is not cached */
+	int query_all_servers;
 };
 
 int dns_is_ipv6_ready(void);
@@ -124,8 +126,12 @@ struct domain_rule_resolve_chain;
 
 /* Run a real query for a domain through the running server pipeline with
  * rule tracing enabled, and fill the chain with the recorded action events
- * (Inspect Pro Max). The server must be running. Returns 0 on success. */
-int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_resolve_chain *chain);
+ * (Inspect Pro Max). The server must be running. Returns 0 on success.
+ * With clear_cache != 0, cached entries of the domain are removed first.
+ * With query_all_servers != 0, fallback servers are queried too and the
+ * result is not written to the cache. */
+int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_resolve_chain *chain, int clear_cache,
+							int query_all_servers);
 
 /* Skip creating the listen sockets of the configured bind directives. Used by
  * the --trace-domain-rule CLI so the trace shares the query pipeline of the

@@ -602,6 +602,7 @@ int dns_server_query(const char *domain, int qtype, struct dns_server_query_opti
 /* ---- Inspect Pro Max: traced domain query ---- */
 
 #define DNS_TRACE_QUERY_TIMEOUT_MS 8000
+#define DNS_TRACE_QUERY_GRACE_MS 300
 
 struct _dns_trace_query_ctx {
 	atomic_t refcnt;
@@ -675,7 +676,8 @@ static int _dns_server_trace_result_callback(const struct dns_result *result, vo
 	return 0;
 }
 
-int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_resolve_chain *chain)
+int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_resolve_chain *chain, int clear_cache,
+							int query_all_servers)
 {
 	struct _dns_trace_query_ctx *ctx = NULL;
 	struct rule_trace *trace = NULL;
@@ -691,6 +693,15 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 
 	memset(chain, 0, sizeof(*chain));
 	chain->query_qtype = qtype;
+
+	/* Delete cached entries of this domain (all qtypes/groups) when
+	 * requested, so the traced query goes to the upstream servers.
+	 * query_all_servers implies clear_cache, same as the static check path. */
+	if (clear_cache || query_all_servers) {
+		int removed_count = 0;
+		dns_cache_remove_by_suffix(domain, &removed_count);
+		tlog(TLOG_INFO, "trace-domain: cleared %d cache entries for %s", removed_count, domain);
+	}
 
 	/* Static rule summary, same source as dns_conf_resolve_domain_ex. */
 	if (dns_conf_check_domain_rule(domain, &rule_result) == 0) {
@@ -720,6 +731,7 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 	pthread_cond_init(&ctx->cond, NULL);
 
 	memset(&query_option, 0, sizeof(query_option));
+	query_option.query_all_servers = (query_all_servers != 0);
 	ret = _dns_server_query_with_trace(domain, qtype, &query_option, _dns_server_trace_result_callback, ctx,
 									   trace);
 	if (ret != 0) {
@@ -749,6 +761,12 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 	if (ctx->done == 0) {
 		rule_trace_add_event(trace, "done", "timeout", "", domain, 1, "no answer within %d ms",
 							 DNS_TRACE_QUERY_TIMEOUT_MS);
+	} else {
+		/* Give upstream replies that are a few milliseconds behind the
+		 * winning answer a short grace period, so the server events (and
+		 * the no-answer markers derived from them) reflect who really
+		 * replied instead of who replied first. */
+		usleep(DNS_TRACE_QUERY_GRACE_MS * 1000);
 	}
 
 	chain->final_rcode = ctx->rtcode;
@@ -796,6 +814,11 @@ copy_out:
 				} else {
 					c = strchr(p, ':');
 					len = c ? (size_t)(c - p) : strlen(p);
+				}
+				/* strip the fallback marker '*' (and trailing spaces) so the IP
+				 * matches real server event details */
+				while (len > 0 && (p[len - 1] == '*' || p[len - 1] == ' ')) {
+					len--;
 				}
 				if (len >= sizeof(ip)) {
 					len = sizeof(ip) - 1;

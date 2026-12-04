@@ -1267,6 +1267,7 @@ int _dns_server_setup_query_option(struct dns_request *request, struct dns_query
 		options->enable_flag |= DNS_QUEY_OPTION_EDNS0_DO;
 	}
 	options->conf_group_name = request->dns_group_name;
+	options->query_all_servers = request->query_all_servers;
 	return 0;
 }
 
@@ -1468,6 +1469,13 @@ int _dns_server_setup_server_query_options(struct dns_request *request,
 
 	if (server_query_option->ecs_enable_flag & DNS_QUEY_OPTION_EDNS0_DO) {
 		request->edns0_do = 1;
+	}
+
+	if (server_query_option->query_all_servers) {
+		request->query_all_servers = 1;
+		/* Same semantics as the static check path: all servers including
+		 * fallback are queried and the result is not written to the cache. */
+		request->no_cache = 1;
 	}
 
 	return 0;

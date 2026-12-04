@@ -295,6 +295,9 @@ struct dns_query_struct {
 	/* EDNS0_DO */
 	int edns0_do;
 
+	/* include fallback-flagged servers on the first send */
+	int query_all_servers;
+
 	/* replied hash table */
 	DECLARE_HASHTABLE(replied_map, 4);
 

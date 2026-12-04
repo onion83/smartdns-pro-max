@@ -405,8 +405,10 @@ int _dns_client_send_packet(struct dns_query_struct *query, void *packet, int le
 		{
 			server_info = group_member->server;
 
-			/* skip fallback server for first query */
-			if (server_info->flags.fallback && atomic_read(&query->retry_count) == DNS_QUERY_RETRY && i == 0) {
+			/* skip fallback server for first query unless all servers are
+			 * requested (inspect pro max trace) */
+			if (query->query_all_servers == 0 && server_info->flags.fallback &&
+				atomic_read(&query->retry_count) == DNS_QUERY_RETRY && i == 0) {
 				continue;
 			}
 

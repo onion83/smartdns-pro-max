@@ -311,6 +311,8 @@ int _dns_client_query_parser_options(struct dns_query_struct *query, struct dns_
 		query->edns0_do = 1;
 	}
 
+	query->query_all_servers = (options->query_all_servers != 0);
+
 	return 0;
 }
 

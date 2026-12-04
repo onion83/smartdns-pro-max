@@ -857,6 +857,20 @@ copy_out:
 				chain->trace_events[chain->trace_event_num++] = trace->events[i];
 			}
 		}
+		/* Mirror the static resolver's cache status for a traced cache hit,
+		 * otherwise the UI shows "cache miss" next to a cache-hit DAG. */
+		for (i = 0; i < chain->trace_event_num; i++) {
+			const struct rule_trace_event_info *ev = &chain->trace_events[i];
+			if (strncmp(ev->stage, "query", sizeof(ev->stage)) != 0 ||
+				strncmp(ev->action, "cache", sizeof(ev->action)) != 0) {
+				continue;
+			}
+			chain->cache_hit = 1;
+			chain->cache_rcode = chain->final_rcode;
+			chain->cache_speed = (int)chain->final_ping_ms * 10;
+			safe_strncpy(chain->cache_ips, chain->final_ips, sizeof(chain->cache_ips));
+			break;
+		}
 	}
 	ret = 0;
 

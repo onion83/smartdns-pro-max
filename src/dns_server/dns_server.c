@@ -759,13 +759,92 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 	_dns_trace_query_ctx_put(ctx);
 
 copy_out:
-	chain->trace_id = trace->id;
-	pthread_mutex_lock(&trace->lock);
-	chain->trace_event_num = trace->event_count;
-	for (i = 0; i < trace->event_count; i++) {
-		chain->trace_events[i] = trace->events[i];
+	/* The DAG should show the whole server group: servers that never answered
+	 * during the traced query get a marker inserted before the final answer
+	 * event, so the graph carries the real rcode for the ones that answered
+	 * and a timeout marker for the rest. */
+	{
+		char marks[DNS_MAX_CHECK_SERVERS][DNS_SERVER_INFO_STR_LEN];
+		int mark_num = 0;
+		int j = 0;
+		int inserted = 0;
+
+		for (i = 0; i < chain->server_num && i < DNS_MAX_CHECK_SERVERS; i++) {
+			const char *srv = chain->servers[i];
+			const char *p = strstr(srv, "://");
+			const char *c = NULL;
+			char ip[DNS_MAX_IPLEN];
+			size_t len = 0;
+			int answered = 0;
+
+			p = p ? p + 3 : srv;
+			if (p[0] == '[') {
+				const char *e = strchr(p, ']');
+				len = e ? (size_t)(e - p + 1) : strlen(p);
+			} else {
+				c = strchr(p, ':');
+				len = c ? (size_t)(c - p) : strlen(p);
+			}
+			if (len >= sizeof(ip)) {
+				len = sizeof(ip) - 1;
+			}
+			memcpy(ip, p, len);
+			ip[len] = '\0';
+
+			pthread_mutex_lock(&trace->lock);
+			for (j = 0; j < trace->event_count; j++) {
+				if (strncmp(trace->events[j].action, "server", sizeof(trace->events[j].action)) != 0) {
+					continue;
+				}
+				if (strstr(trace->events[j].detail, ip) != NULL) {
+					answered = 1;
+					break;
+				}
+			}
+			pthread_mutex_unlock(&trace->lock);
+
+			if (answered) {
+				continue;
+			}
+			safe_strncpy(marks[mark_num], srv, DNS_SERVER_INFO_STR_LEN);
+			{
+				size_t mlen = strlen(marks[mark_num]);
+				snprintf(marks[mark_num] + mlen, DNS_SERVER_INFO_STR_LEN - mlen, " no answer (timeout)");
+			}
+			mark_num++;
+		}
+
+		chain->trace_id = trace->id;
+		chain->trace_event_num = 0;
+		for (i = 0; i < trace->event_count; i++) {
+			if (inserted == 0 && strncmp(trace->events[i].stage, "done", sizeof(trace->events[i].stage)) == 0) {
+				for (j = 0; j < mark_num && chain->trace_event_num < RULE_TRACE_MAX_EVENTS; j++) {
+					struct rule_trace_event_info *ev = &chain->trace_events[chain->trace_event_num++];
+					safe_strncpy(ev->stage, "query", sizeof(ev->stage));
+					safe_strncpy(ev->action, "server", sizeof(ev->action));
+					safe_strncpy(ev->rule_name, "", sizeof(ev->rule_name));
+					safe_strncpy(ev->matched, chain->domain, sizeof(ev->matched));
+					safe_strncpy(ev->detail, marks[j], sizeof(ev->detail));
+					ev->terminate = 0;
+				}
+				inserted = 1;
+			}
+			if (chain->trace_event_num < RULE_TRACE_MAX_EVENTS) {
+				chain->trace_events[chain->trace_event_num++] = trace->events[i];
+			}
+		}
+		if (inserted == 0) {
+			for (j = 0; j < mark_num && chain->trace_event_num < RULE_TRACE_MAX_EVENTS; j++) {
+				struct rule_trace_event_info *ev = &chain->trace_events[chain->trace_event_num++];
+				safe_strncpy(ev->stage, "query", sizeof(ev->stage));
+				safe_strncpy(ev->action, "server", sizeof(ev->action));
+				safe_strncpy(ev->rule_name, "", sizeof(ev->rule_name));
+				safe_strncpy(ev->matched, chain->domain, sizeof(ev->matched));
+				safe_strncpy(ev->detail, marks[j], sizeof(ev->detail));
+				ev->terminate = 0;
+			}
+		}
 	}
-	pthread_mutex_unlock(&trace->lock);
 	ret = 0;
 
 errout:

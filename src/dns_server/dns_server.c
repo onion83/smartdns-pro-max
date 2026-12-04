@@ -644,6 +644,13 @@ static int _dns_server_query_with_trace(const char *domain, int qtype,
 	request->qtype = qtype;
 	_dns_server_setup_server_query_options(request, server_query_option);
 	request->trace = rule_trace_get(trace);
+	if (trace != NULL) {
+		/* Traced queries inspect a single record type: keep dualstack
+		 * selection from spawning an opposite-family companion request that
+		 * would force-SOA or force-complete this query with a SERVFAIL
+		 * result before the real upstream answer arrives. */
+		request->prefetch_flags |= PREFETCH_FLAGS_NO_DUALSTACK;
+	}
 	_dns_server_request_set_callback(request, callback, user_ptr);
 	ret = _dns_server_do_query(request, 0);
 	if (ret != 0) {
@@ -948,6 +955,27 @@ copy_out:
 			qr->ping_ms = sr->ping_ms;
 			safe_strncpy(qr->rdata, sr->rdata, sizeof(qr->rdata));
 			chain->query_result_num++;
+		}
+		/* Same semantics as the synchronous check path: with no IPs and no
+		 * rdata, surface the CNAME target of the first answering server. */
+		if (chain->final_ips[0] == '\0' && chain->final_data[0] == '\0') {
+			for (i = 0; i < chain->query_result_num; i++) {
+				if (chain->query_results[i].cname[0] != '\0') {
+					safe_strncpy(chain->final_cname, chain->query_results[i].cname, sizeof(chain->final_cname));
+					break;
+				}
+			}
+		}
+		/* The aggregated result callback carries no TTL for IP-type answers,
+		 * so fall back to the wire TTL of the first answering server, same
+		 * source the synchronous check path uses. */
+		if (chain->final_ttl == 0 && chain->final_data[0] == '\0') {
+			for (i = 0; i < chain->query_result_num; i++) {
+				if (chain->query_results[i].ttl > 0) {
+					chain->final_ttl = chain->query_results[i].ttl;
+					break;
+				}
+			}
 		}
 		/* The result callback fires during cache/hosts processing, before the
 		 * terminal cache/hosts event is recorded; a plain copy would put

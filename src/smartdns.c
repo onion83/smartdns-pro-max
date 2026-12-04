@@ -66,10 +66,11 @@ static int verbose_screen;
 static int exit_status;
 static int exit_restart;
 static char *check_domain_rule_name = NULL;
-static char *trace_domain_rule_name = NULL;
 static int check_domain_rule_clear_cache = 0;
 static int check_domain_rule_query_all_servers = 0;
 static char *check_domain_record_type = NULL;
+
+static int _smartdns_trace_domain_rule(const char *domain, int qtype);
 
 /* Map a record type name (A, AAAA, MX, ...) to its DNS type id. Returns 0 for
  * unknown names. */
@@ -124,8 +125,7 @@ static void _help(void)
 #endif
 		"  --cache-print [file]  print cache.\n"
 		"  --is-quic-supported   is quic http3 supported.\n"
-		"  --check-domain-rule [domain]  check which rule group a domain matches.\n"
-		"  --trace-domain-rule [domain]  trace the full rule action chain of a domain (no listen socket is bound).\n"
+		"  --check-domain-rule [domain]  check which rule group a domain matches, with the full action-chain trace.\n"
 		"  --clear-cache         clear cached entries of the checked domain first, then re-query.\n"
 		"  --query-all-servers   query all servers in the group (including fallback), results are not cached.\n"
 		"  --check-record-type   record type for --check-domain-rule: A AAAA CNAME NS MX SRV TXT SOA PTR HTTPS (default A).\n"
@@ -1251,6 +1251,13 @@ static int _smartdns_check_domain_rule(const char *domain, int clear_cache, int 
 
 	/* Output the chain from structured data */
 	_print_resolve_chain(&chain);
+
+	/* Execution chain: run the same query through the server pipeline with
+	 * rule tracing enabled (no listen sockets bound) and render the action
+	 * events plus the DAG graphs. Failures here do not fail the check. */
+	printf("\n");
+	fflush(stdout);
+	_smartdns_trace_domain_rule(domain, qtype);
 	return 0;
 }
 
@@ -1822,7 +1829,6 @@ int smartdns_main(int argc, char *argv[])
 										   {"clear-cache", no_argument, NULL, 259},
 										   {"query-all-servers", no_argument, NULL, 260},
 										   {"check-record-type", required_argument, NULL, 261},
-										   {"trace-domain-rule", required_argument, NULL, 262},
 										   {"help", no_argument, NULL, 'h'},
 										   {NULL, 0, NULL, 0}};
 
@@ -1908,9 +1914,6 @@ int smartdns_main(int argc, char *argv[])
 		case 261:
 			check_domain_record_type = optarg;
 			break;
-		case 262:
-			trace_domain_rule_name = optarg;
-			break;
 		default:
 			fprintf(stderr, "unknown option, please run %s -h for help.\n", argv[0]);
 			return 1;
@@ -1968,17 +1971,6 @@ int smartdns_main(int argc, char *argv[])
 		}
 		return _smartdns_check_domain_rule(check_domain_rule_name, check_domain_rule_clear_cache,
 										   check_domain_rule_query_all_servers, check_qtype);
-	}
-
-	/* Trace domain rule - starts the server briefly, then exits */
-	if (trace_domain_rule_name != NULL) {
-		int trace_qtype = _smartdns_parse_record_type(check_domain_record_type);
-		if (check_domain_record_type != NULL && trace_qtype == 0) {
-			printf("unknown record type %s, supported: A AAAA CNAME NS MX SRV TXT SOA PTR HTTPS\n",
-				   check_domain_record_type);
-			return 1;
-		}
-		return _smartdns_trace_domain_rule(trace_domain_rule_name, trace_qtype);
 	}
 
 	/* started by systemd, do not restart when crash */

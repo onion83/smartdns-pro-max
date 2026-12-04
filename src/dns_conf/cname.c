@@ -27,18 +27,18 @@ int _conf_domain_rule_cname(const char *domain, const char *cname)
 	struct dns_cname_rule *cname_rule = NULL;
 	enum domain_rule type = DOMAIN_RULE_CNAME;
 
-	cname_rule = _new_dns_rule(type);
-	if (cname_rule == NULL) {
-		goto errout;
-	}
-
-	/* ignore this domain */
+	/* ignore this domain: only a flag is set, no rule is allocated */
 	if (*cname == '-') {
 		if (_config_domain_rule_flag_set(domain, DOMAIN_FLAG_CNAME_IGN, 0) != 0) {
 			goto errout;
 		}
 
 		return 0;
+	}
+
+	cname_rule = _new_dns_rule(type);
+	if (cname_rule == NULL) {
+		goto errout;
 	}
 
 	safe_strncpy(cname_rule->cname, cname, DNS_MAX_CONF_CNAME_LEN);

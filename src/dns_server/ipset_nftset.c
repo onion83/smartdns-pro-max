@@ -18,8 +18,11 @@
 
 #include "ipset_nftset.h"
 #include "dns_server.h"
+#include "rule_trace.h"
 #include "smartdns/lib/nftset.h"
 #include "smartdns/util.h"
+
+#include <arpa/inet.h>
 
 void _dns_server_add_ipset_nftset(struct dns_request *request, struct dns_ipset_rule *ipset_rule,
 								  struct dns_nftset_rule *nftset_rule, const unsigned char addr[], int addr_len,
@@ -31,6 +34,8 @@ void _dns_server_add_ipset_nftset(struct dns_request *request, struct dns_ipset_
 			tlog(TLOG_DEBUG, "IPSET-MATCH: domain: %s, ipset: %s, IP: %d.%d.%d.%d", request->domain,
 				 cur->ipsetname, addr[0], addr[1], addr[2], addr[3]);
 			ipset_add(cur->ipsetname, addr, DNS_RR_A_LEN, ipset_timeout_value);
+			rule_trace_add(request, "post", "ipset", 0, "%s += %d.%d.%d.%d", cur->ipsetname, addr[0], addr[1],
+						   addr[2], addr[3]);
 		} else if (addr_len == DNS_RR_AAAA_LEN) {
 			tlog(TLOG_DEBUG,
 				 "IPSET-MATCH: domain: %s, ipset: %s, IP: "
@@ -38,6 +43,11 @@ void _dns_server_add_ipset_nftset(struct dns_request *request, struct dns_ipset_
 				 request->domain, cur->ipsetname, addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6],
 				 addr[7], addr[8], addr[9], addr[10], addr[11], addr[12], addr[13], addr[14], addr[15]);
 			ipset_add(cur->ipsetname, addr, DNS_RR_AAAA_LEN, ipset_timeout_value);
+			if (request->trace) {
+				char ip_str[INET6_ADDRSTRLEN];
+				inet_ntop(AF_INET6, addr, ip_str, sizeof(ip_str));
+				rule_trace_add(request, "post", "ipset", 0, "%s += %s", cur->ipsetname, ip_str);
+			}
 		}
 	}
 
@@ -48,6 +58,8 @@ void _dns_server_add_ipset_nftset(struct dns_request *request, struct dns_ipset_
 				 cur->familyname, cur->nfttablename, cur->nftsetname, addr[0], addr[1], addr[2], addr[3]);
 			nftset_add(cur->familyname, cur->nfttablename, cur->nftsetname, addr, DNS_RR_A_LEN,
 					   nftset_timeout_value);
+			rule_trace_add(request, "post", "nftset", 0, "%s %s %s += %d.%d.%d.%d", cur->familyname,
+						   cur->nfttablename, cur->nftsetname, addr[0], addr[1], addr[2], addr[3]);
 		} else if (addr_len == DNS_RR_AAAA_LEN) {
 			tlog(TLOG_DEBUG,
 				 "NFTSET-MATCH: domain: %s, nftset: %s %s %s, IP: "
@@ -57,6 +69,12 @@ void _dns_server_add_ipset_nftset(struct dns_request *request, struct dns_ipset_
 				 addr[13], addr[14], addr[15]);
 			nftset_add(cur->familyname, cur->nfttablename, cur->nftsetname, addr, DNS_RR_AAAA_LEN,
 					   nftset_timeout_value);
+			if (request->trace) {
+				char ip_str[INET6_ADDRSTRLEN];
+				inet_ntop(AF_INET6, addr, ip_str, sizeof(ip_str));
+				rule_trace_add(request, "post", "nftset", 0, "%s %s %s += %s", cur->familyname, cur->nfttablename,
+							   cur->nftsetname, ip_str);
+			}
 		}
 	}
 }

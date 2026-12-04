@@ -120,6 +120,13 @@ void dns_server_enable_update_neighbor_cache(int enable);
  */
 const char *dns_server_check_domain_rule(const char *domain);
 
+struct domain_rule_resolve_chain;
+
+/* Run a real query for a domain through the running server pipeline with
+ * rule tracing enabled, and fill the chain with the recorded action events
+ * (Inspect Pro Max). The server must be running. Returns 0 on success. */
+int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_resolve_chain *chain);
+
 #ifdef __cplusplus
 }
 #endif

@@ -38,6 +38,7 @@
 #include "ptr.h"
 #include "request.h"
 #include "request_pending.h"
+#include "rule_trace.h"
 #include "rules.h"
 #include "server_https.h"
 #include "server_socket.h"
@@ -148,6 +149,14 @@ static int dns_server_resolve_callback(const char *domain, dns_result_type rtype
 
 	if (request == NULL) {
 		return -1;
+	}
+
+	if (rtype == DNS_QUERY_RESULT && packet != NULL) {
+		rule_trace_add(request, "query", "server", 0, "%s:%d rcode=%d", dns_client_get_server_ip(server_info),
+					   dns_client_get_server_port(server_info), packet->head.rcode);
+	} else if (rtype == DNS_QUERY_ERR) {
+		rule_trace_add(request, "query", "server", 0, "%s:%d error", dns_client_get_server_ip(server_info),
+					   dns_client_get_server_port(server_info));
 	}
 
 	if (rtype == DNS_QUERY_RESULT) {
@@ -276,7 +285,14 @@ int _dns_server_do_query(struct dns_request *request, int skip_notify_event)
 	/* lookup domain rule */
 	_dns_server_get_domain_rule(request);
 
+	rule_trace_match_summary(request);
+
 	_dns_server_setup_dns_group_name(request, &server_group_name);
+
+	if (request->trace) {
+		rule_trace_add(request, "route", "nameserver", 0, "group=%s",
+					   server_group_name != NULL ? server_group_name : "default");
+	}
 
 	if (_dns_server_setup_request_conf(request) != 0) {
 		goto errout;
@@ -320,6 +336,7 @@ int _dns_server_do_query(struct dns_request *request, int skip_notify_event)
 	}
 
 	if (_dns_server_process_host(request) == 0) {
+		rule_trace_add(request, "query", "hosts", 1, "answered from hosts file");
 		goto clean_exit;
 	}
 
@@ -343,6 +360,7 @@ int _dns_server_do_query(struct dns_request *request, int skip_notify_event)
 	if (request->prefetch == 0 && request->dualstack_selection_query == 0) {
 		_dns_server_mdns_query_setup_server_group(request, &server_group_name);
 		if (_dns_server_process_cache(request) == 0) {
+			rule_trace_add(request, "query", "cache", 1, "answered from cache");
 			goto clean_exit;
 		}
 	}
@@ -540,8 +558,9 @@ errout:
 	return ret;
 }
 
-int dns_server_query(const char *domain, int qtype, struct dns_server_query_option *server_query_option,
-					 dns_result_callback callback, void *user_ptr)
+static int _dns_server_query_with_trace(const char *domain, int qtype,
+										struct dns_server_query_option *server_query_option,
+										dns_result_callback callback, void *user_ptr, struct rule_trace *trace)
 {
 	int ret = -1;
 	struct dns_request *request = NULL;
@@ -555,6 +574,7 @@ int dns_server_query(const char *domain, int qtype, struct dns_server_query_opti
 	safe_strncpy(request->domain, domain, sizeof(request->domain));
 	request->qtype = qtype;
 	_dns_server_setup_server_query_options(request, server_query_option);
+	request->trace = rule_trace_get(trace);
 	_dns_server_request_set_callback(request, callback, user_ptr);
 	ret = _dns_server_do_query(request, 0);
 	if (ret != 0) {
@@ -570,6 +590,188 @@ errout:
 		_dns_server_request_release(request);
 	}
 
+	return ret;
+}
+
+int dns_server_query(const char *domain, int qtype, struct dns_server_query_option *server_query_option,
+					 dns_result_callback callback, void *user_ptr)
+{
+	return _dns_server_query_with_trace(domain, qtype, server_query_option, callback, user_ptr, NULL);
+}
+
+/* ---- Inspect Pro Max: traced domain query ---- */
+
+#define DNS_TRACE_QUERY_TIMEOUT_MS 8000
+
+struct _dns_trace_query_ctx {
+	atomic_t refcnt;
+	struct rule_trace *trace;
+	pthread_mutex_t lock;
+	pthread_cond_t cond;
+	int done;
+	int rtcode;
+	int has_soa;
+	unsigned int ping_time;
+	char ips[DNS_MAX_QUERY_RESULT_IPS_STR];
+};
+
+static void _dns_trace_query_ctx_put(struct _dns_trace_query_ctx *ctx)
+{
+	if (atomic_dec_return(&ctx->refcnt) != 0) {
+		return;
+	}
+
+	pthread_mutex_destroy(&ctx->lock);
+	pthread_cond_destroy(&ctx->cond);
+	free(ctx);
+}
+
+static int _dns_server_trace_result_callback(const struct dns_result *result, void *user_ptr)
+{
+	struct _dns_trace_query_ctx *ctx = user_ptr;
+	char ip_str[INET6_ADDRSTRLEN];
+	int pos = 0;
+	int i = 0;
+
+	ctx->ips[0] = '\0';
+	for (i = 0; i < result->ip_num && i < MAX_IP_NUM; i++) {
+		const char *text = NULL;
+
+		if (result->addr_type == DNS_T_AAAA) {
+			text = inet_ntop(AF_INET6, result->ip_addr[i], ip_str, sizeof(ip_str));
+		} else {
+			text = inet_ntop(AF_INET, result->ip_addr[i], ip_str, sizeof(ip_str));
+		}
+		if (text == NULL) {
+			continue;
+		}
+		pos += snprintf(ctx->ips + pos, sizeof(ctx->ips) - (size_t)pos, "%s%s", pos ? "," : "", text);
+		if (pos >= (int)sizeof(ctx->ips) - 1) {
+			break;
+		}
+	}
+	if (ctx->ips[0] == '\0' && result->ip != NULL) {
+		safe_strncpy(ctx->ips, result->ip, sizeof(ctx->ips));
+	}
+
+	if (result->ping_time == (unsigned int)-1) {
+		rule_trace_add_event(ctx->trace, "done", "answer", "", result->domain, 1, "rcode=%d ips=%s has_soa=%d",
+							 result->rtcode, ctx->ips, result->has_soa);
+	} else {
+		rule_trace_add_event(ctx->trace, "done", "answer", "", result->domain, 1,
+							 "rcode=%d ips=%s has_soa=%d ping=%.1fms", result->rtcode, ctx->ips, result->has_soa,
+							 result->ping_time / 10.0);
+	}
+
+	pthread_mutex_lock(&ctx->lock);
+	ctx->rtcode = result->rtcode;
+	ctx->has_soa = result->has_soa;
+	ctx->ping_time = result->ping_time;
+	ctx->done = 1;
+	pthread_cond_signal(&ctx->cond);
+	pthread_mutex_unlock(&ctx->lock);
+
+	_dns_trace_query_ctx_put(ctx);
+	return 0;
+}
+
+int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_resolve_chain *chain)
+{
+	struct _dns_trace_query_ctx *ctx = NULL;
+	struct rule_trace *trace = NULL;
+	struct dns_server_query_option query_option;
+	struct domain_rule_check_result rule_result;
+	struct timespec deadline;
+	int ret = -1;
+	int i = 0;
+
+	if (domain == NULL || chain == NULL) {
+		return -1;
+	}
+
+	memset(chain, 0, sizeof(*chain));
+	chain->query_qtype = qtype;
+
+	/* Static rule summary, same source as dns_conf_resolve_domain_ex. */
+	if (dns_conf_check_domain_rule(domain, &rule_result) == 0) {
+		safe_strncpy(chain->domain, rule_result.domain, DNS_MAX_CNAME_LEN);
+		safe_strncpy(chain->rule_name, rule_result.rule_name, DOMAIN_RULE_NAME_MAX_LEN);
+		safe_strncpy(chain->matched_pattern, rule_result.matched_pattern, DNS_MAX_CNAME_LEN);
+		chain->action = rule_result.action;
+		safe_strncpy(chain->group_name, rule_result.group_name, DNS_GROUP_NAME_LEN);
+		chain->server_num = rule_result.server_num;
+		memcpy(chain->servers, rule_result.servers, sizeof(chain->servers));
+		chain->response_mode = rule_result.response_mode;
+	} else {
+		safe_strncpy(chain->domain, domain, DNS_MAX_CNAME_LEN);
+		safe_strncpy(chain->rule_name, "PASS", DOMAIN_RULE_NAME_MAX_LEN);
+	}
+
+	trace = rule_trace_new();
+	ctx = calloc(1, sizeof(*ctx));
+	if (trace == NULL || ctx == NULL) {
+		goto errout;
+	}
+
+	atomic_set(&ctx->refcnt, 2); /* one for the caller, one for the callback */
+	ctx->trace = trace;
+	ctx->rtcode = -1;
+	pthread_mutex_init(&ctx->lock, NULL);
+	pthread_cond_init(&ctx->cond, NULL);
+
+	memset(&query_option, 0, sizeof(query_option));
+	ret = _dns_server_query_with_trace(domain, qtype, &query_option, _dns_server_trace_result_callback, ctx,
+									   trace);
+	if (ret != 0) {
+		rule_trace_add_event(trace, "done", "error", "", domain, 1, "failed to submit query");
+		/* The callback will never run: drop both references here. */
+		_dns_trace_query_ctx_put(ctx);
+		_dns_trace_query_ctx_put(ctx);
+		goto copy_out;
+	}
+
+	clock_gettime(CLOCK_REALTIME, &deadline);
+	deadline.tv_sec += DNS_TRACE_QUERY_TIMEOUT_MS / 1000;
+	deadline.tv_nsec += (long)(DNS_TRACE_QUERY_TIMEOUT_MS % 1000) * 1000000L;
+	if (deadline.tv_nsec >= 1000000000L) {
+		deadline.tv_sec++;
+		deadline.tv_nsec -= 1000000000L;
+	}
+
+	pthread_mutex_lock(&ctx->lock);
+	while (ctx->done == 0) {
+		if (pthread_cond_timedwait(&ctx->cond, &ctx->lock, &deadline) == ETIMEDOUT) {
+			break;
+		}
+	}
+	pthread_mutex_unlock(&ctx->lock);
+
+	if (ctx->done == 0) {
+		rule_trace_add_event(trace, "done", "timeout", "", domain, 1, "no answer within %d ms",
+							 DNS_TRACE_QUERY_TIMEOUT_MS);
+	}
+
+	chain->final_rcode = ctx->rtcode;
+	safe_strncpy(chain->final_ips, ctx->ips, sizeof(chain->final_ips));
+	safe_strncpy(chain->final_from, "trace", sizeof(chain->final_from));
+	chain->final_ping_ms = (ctx->ping_time == (unsigned int)-1) ? 0 : ctx->ping_time / 10;
+
+	_dns_trace_query_ctx_put(ctx);
+
+copy_out:
+	chain->trace_id = trace->id;
+	pthread_mutex_lock(&trace->lock);
+	chain->trace_event_num = trace->event_count;
+	for (i = 0; i < trace->event_count; i++) {
+		chain->trace_events[i] = trace->events[i];
+	}
+	pthread_mutex_unlock(&trace->lock);
+	ret = 0;
+
+errout:
+	if (trace != NULL) {
+		rule_trace_put(trace);
+	}
 	return ret;
 }
 

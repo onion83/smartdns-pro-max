@@ -19,6 +19,7 @@
 #include "cname.h"
 #include "address.h"
 #include "request.h"
+#include "rule_trace.h"
 #include "rules.h"
 
 static DNS_CHILD_POST_RESULT _dns_server_process_ip_rule_cname_callback(struct dns_request *request,
@@ -146,6 +147,7 @@ int _dns_server_process_cname_pre(struct dns_request *request)
 
 	/* get domain rule flag */
 	if (flags & DOMAIN_FLAG_CNAME_IGN) {
+		rule_trace_add(request, "action", "cname-ignore", 0, "cname '-': cname rule skipped");
 		return 0;
 	}
 
@@ -164,6 +166,8 @@ int _dns_server_process_cname_pre(struct dns_request *request)
 
 	request->no_select_possible_ip = 1;
 	safe_strncpy(request->cname, cname->cname, sizeof(request->cname));
+
+	rule_trace_add(request, "query", "cname", 0, "rewrite to %s", cname->cname);
 
 	return 0;
 }
@@ -187,6 +191,7 @@ int _dns_server_process_cname(struct dns_request *request)
 	rule_flag = _dns_server_get_dns_rule(request, DOMAIN_RULE_FLAGS);
 	if (rule_flag != NULL) {
 		if (rule_flag->flags & DOMAIN_FLAG_CNAME_IGN) {
+			rule_trace_add(request, "action", "cname-ignore", 0, "cname '-': cname rule skipped");
 			return 0;
 		}
 	}

@@ -22,6 +22,7 @@
 #include "audit.h"
 #include "cache.h"
 #include "dns_server.h"
+#include "rule_trace.h"
 #include "ip_rule.h"
 #include "ipset_nftset.h"
 #include "request.h"
@@ -607,6 +608,16 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 
 	/* check ipset rule */
 	rule_flags = _dns_server_get_dns_rule(request, DOMAIN_RULE_FLAGS);
+	if (rule_flags) {
+		if (rule_flags->flags & (DOMAIN_FLAG_IPSET_IGN | DOMAIN_FLAG_IPSET_IPV4_IGN | DOMAIN_FLAG_IPSET_IPV6_IGN)) {
+			rule_trace_add(request, "post", "ipset-ignore", 0, "ipset '-': answers are not added to ipset");
+		}
+
+		if (rule_flags->flags &
+			(DOMAIN_FLAG_NFTSET_INET_IGN | DOMAIN_FLAG_NFTSET_IP_IGN | DOMAIN_FLAG_NFTSET_IP6_IGN)) {
+			rule_trace_add(request, "post", "nftset-ignore", 0, "nftset '-': answers are not added to nftset");
+		}
+	}
 	if (!rule_flags || (rule_flags->flags & DOMAIN_FLAG_IPSET_IGN) == 0) {
 		ipset_rule = _dns_server_get_dns_rule(request, DOMAIN_RULE_IPSET);
 		if (ipset_rule == NULL) {

@@ -36,6 +36,7 @@
 #include <libgen.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,7 @@ static int verbose_screen;
 static int exit_status;
 static int exit_restart;
 static char *check_domain_rule_name = NULL;
+static char *trace_domain_rule_name = NULL;
 static int check_domain_rule_clear_cache = 0;
 static int check_domain_rule_query_all_servers = 0;
 static char *check_domain_record_type = NULL;
@@ -123,6 +125,7 @@ static void _help(void)
 		"  --cache-print [file]  print cache.\n"
 		"  --is-quic-supported   is quic http3 supported.\n"
 		"  --check-domain-rule [domain]  check which rule group a domain matches.\n"
+		"  --trace-domain-rule [domain]  trace the full rule action chain of a domain (starts the server briefly).\n"
 		"  --clear-cache         clear cached entries of the checked domain first, then re-query.\n"
 		"  --query-all-servers   query all servers in the group (including fallback), results are not cached.\n"
 		"  --check-record-type   record type for --check-domain-rule: A AAAA CNAME NS MX SRV TXT SOA PTR HTTPS (default A).\n"
@@ -1251,6 +1254,512 @@ static int _smartdns_check_domain_rule(const char *domain, int clear_cache, int 
 	return 0;
 }
 
+/* Extract a "key=value" style token from an event detail string. */
+static void _trace_token(const char *detail, const char *key, char *out, size_t out_len)
+{
+	const char *pos = strstr(detail, key);
+	size_t len = 0;
+
+	out[0] = '\0';
+	if (pos == NULL) {
+		return;
+	}
+	pos += strlen(key);
+	while (pos[len] != '\0' && pos[len] != ' ' && pos[len] != ',' && len + 1 < out_len) {
+		out[len] = pos[len];
+		len++;
+	}
+	out[len] = '\0';
+}
+
+/* ---- trace graph model -------------------------------------------------
+ * The event list is linear, but execution is not: subrequests
+ * (cname/dns64) fork a new segment, post actions (ipset/nftset) are
+ * side effects hanging off the result, and upstream replies fan out in
+ * parallel and join at the answer. Both renderers (DOT and terminal)
+ * derive from this single node/edge model. */
+#define TRACE_GRAPH_MAX_NODES 64
+
+enum trace_gnode_kind {
+	TG_ROOT = 0,
+	TG_MAIN,     /* on the main path */
+	TG_SIDE,     /* side effect: branches off, never advances the main path */
+	TG_UPSTREAM, /* one upstream server reply: branches off, joins at the answer */
+};
+
+struct trace_gnode {
+	char l1[48];
+	char l2[48];
+	int kind;
+	int parent; /* node index, -1 for root */
+	int join;   /* upstream only: node index of the answer it joins into */
+};
+
+struct trace_graph {
+	struct trace_gnode nodes[TRACE_GRAPH_MAX_NODES];
+	int num;
+};
+
+static void _trace_graph_add(struct trace_graph *g, int kind, int parent, const char *l1, const char *l2)
+{
+	struct trace_gnode *node = NULL;
+
+	if (g->num >= TRACE_GRAPH_MAX_NODES) {
+		return;
+	}
+	node = &g->nodes[g->num++];
+	node->kind = kind;
+	node->parent = parent;
+	node->join = -1;
+	snprintf(node->l1, sizeof(node->l1), "%s", l1);
+	snprintf(node->l2, sizeof(node->l2), "%s", l2 != NULL ? l2 : "");
+}
+
+static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, struct trace_graph *g)
+{
+	int last_main = 0;
+	int pending_up[TRACE_GRAPH_MAX_NODES];
+	int pending_num = 0;
+	int last_up = -1;
+	int i = 0;
+
+	g->num = 0;
+	_trace_graph_add(g, TG_ROOT, -1, chain->domain, "");
+
+	for (i = 0; i < chain->trace_event_num; i++) {
+		const struct rule_trace_event_info *event = &chain->trace_events[i];
+		char token[128];
+		int idx = 0;
+
+		if (strcmp(event->stage, "match") == 0) {
+			continue;
+		}
+
+		if (strcmp(event->stage, "post") == 0) {
+			_trace_graph_add(g, TG_SIDE, last_main, event->action, event->detail);
+			continue;
+		}
+
+		if (strcmp(event->stage, "query") == 0 && strcmp(event->action, "server") == 0) {
+			_trace_graph_add(g, TG_UPSTREAM, last_main, "server", event->detail);
+			last_up = g->num - 1;
+			if (pending_num < TRACE_GRAPH_MAX_NODES) {
+				pending_up[pending_num++] = last_up;
+			}
+			continue;
+		}
+
+		if (pending_num > 0 && strcmp(event->stage, "done") != 0 && strcmp(event->stage, "answer") != 0 &&
+			strcmp(event->action, "cname") != 0) {
+			/* a processing step caused by an upstream reply (e.g.
+			 * --no-ignore-ip): hang it off that reply, not the main path */
+			_trace_graph_add(g, TG_SIDE, last_up, event->action, "");
+			continue;
+		}
+
+		/* a main-path node; pending upstream replies join into it when it
+		 * is the answer (or the cname that became the answer) */
+		if (strcmp(event->action, "nameserver") == 0) {
+			_trace_token(event->detail, "group=", token, sizeof(token));
+			_trace_graph_add(g, TG_MAIN, last_main, "nameserver", token);
+		} else if (strcmp(event->stage, "done") == 0) {
+			_trace_token(event->detail, "ips=", token, sizeof(token));
+			if (token[0] == '\0' && strstr(event->detail, "has_soa=1") != NULL) {
+				snprintf(token, sizeof(token), "SOA");
+			}
+			_trace_graph_add(g, TG_MAIN, last_main, "answer", token[0] != '\0' ? token : "no ip");
+		} else {
+			_trace_graph_add(g, TG_MAIN, last_main, event->action, "");
+		}
+		idx = g->num - 1;
+		while (pending_num > 0) {
+			pending_num--;
+			g->nodes[pending_up[pending_num]].join = idx;
+		}
+		last_up = -1;
+		last_main = idx;
+
+		if (strcmp(event->action, "cname") == 0) {
+			_trace_token(event->detail, "rewrite to ", token, sizeof(token));
+			if (token[0] != '\0') {
+				_trace_graph_add(g, TG_MAIN, last_main, token, "");
+				last_main = g->num - 1;
+			}
+		}
+	}
+}
+
+/* ---- DOT renderer ------------------------------------------------------ */
+static void _smartdns_print_trace_graph_dot(const struct trace_graph *g)
+{
+	int i = 0;
+
+	printf("  graph (dot):\n");
+	printf("  digraph trace {\n    rankdir=LR;\n    node [shape=box, style=rounded];\n");
+	for (i = 0; i < g->num; i++) {
+		const struct trace_gnode *node = &g->nodes[i];
+		if (node->l2[0] != '\0') {
+			printf("    n%d [label=\"%s\\n%s\"];\n", i, node->l1, node->l2);
+		} else {
+			printf("    n%d [label=\"%s\"];\n", i, node->l1);
+		}
+	}
+	for (i = 1; i < g->num; i++) {
+		const struct trace_gnode *node = &g->nodes[i];
+		if (node->kind == TG_SIDE) {
+			printf("    n%d -> n%d [style=dashed, label=\"side effect\"];\n", node->parent, i);
+		} else {
+			printf("    n%d -> n%d;\n", node->parent, i);
+		}
+		if (node->join >= 0) {
+			printf("    n%d -> n%d;\n", i, node->join);
+		}
+	}
+	printf("  }\n");
+}
+
+/* ---- terminal renderer ---------------------------------------------------
+ * Top-down layered boxes drawn with unicode line characters. The main
+ * path runs down lane 0; every branch node (side effect, upstream reply)
+ * gets its own band stacked in lane 1 beside its parent, reached by an
+ * elbow from the parent and, for upstream replies, joining back into
+ * the answer below. */
+#define TG_MAX_W 116
+#define TG_MAX_H 240
+#define TG_LANE_GAP 3
+
+static uint32_t _tg_canvas[TG_MAX_H][TG_MAX_W];
+
+static void _tg_put(int y, int x, uint32_t c)
+{
+	if (y >= 0 && y < TG_MAX_H && x >= 0 && x < TG_MAX_W) {
+		_tg_canvas[y][x] = c;
+	}
+}
+
+static uint32_t _tg_get(int y, int x)
+{
+	if (y >= 0 && y < TG_MAX_H && x >= 0 && x < TG_MAX_W) {
+		return _tg_canvas[y][x];
+	}
+	return ' ';
+}
+
+static void _tg_textn(int y, int x, const char *text, int maxlen)
+{
+	int i = 0;
+	for (i = 0; text[i] != '\0' && i < maxlen; i++) {
+		_tg_put(y, x + i, (unsigned char)text[i]);
+	}
+}
+
+static int _tg_textw(const char *text)
+{
+	int len = 0;
+	while (text[len] != '\0' && len < 30) {
+		len++;
+	}
+	return len;
+}
+
+static void _smartdns_print_trace_graph_term(const struct trace_graph *g)
+{
+	int band[TRACE_GRAPH_MAX_NODES];
+	int lane[TRACE_GRAPH_MAX_NODES];
+	int bw[TRACE_GRAPH_MAX_NODES]; /* box total width */
+	int bh[TRACE_GRAPH_MAX_NODES]; /* box total height */
+	int bx[TRACE_GRAPH_MAX_NODES];
+	int by[TRACE_GRAPH_MAX_NODES];
+	int band_h[TRACE_GRAPH_MAX_NODES + 8];
+	int band_y[TRACE_GRAPH_MAX_NODES + 8];
+	int lane_w[4] = {0, 0, 0, 0};
+	int lane_x[4] = {0, 0, 0, 0};
+	int nband = 0;
+	int width = 0;
+	int height = 0;
+	int i = 0;
+	int j = 0;
+
+	/* layout: main nodes take sequential bands; each branch child of a
+	 * main node takes its own stack band right below the parent's band
+	 * block; a branch of a branch shares its parent's band, one lane in */
+	{
+		int cursor = 0;
+		for (i = 0; i < g->num; i++) {
+			band[i] = -1;
+			lane[i] = 0;
+			bh[i] = (g->nodes[i].l2[0] != '\0') ? 4 : 3;
+		}
+		for (i = 0; i < g->num; i++) {
+			if (g->nodes[i].kind != TG_ROOT && g->nodes[i].kind != TG_MAIN) {
+				continue;
+			}
+			band[i] = cursor++;
+			/* branch children of this main node, in node order */
+			for (j = 0; j < g->num; j++) {
+				if ((g->nodes[j].kind == TG_SIDE || g->nodes[j].kind == TG_UPSTREAM) &&
+					g->nodes[j].parent == i) {
+					band[j] = cursor++;
+					lane[j] = 1;
+					/* side children of this branch node share its band */
+					{
+						int k = 0;
+						for (k = 0; k < g->num; k++) {
+							if (g->nodes[k].kind == TG_SIDE && g->nodes[k].parent == j) {
+								band[k] = band[j];
+								lane[k] = 2;
+							}
+						}
+					}
+				}
+			}
+		}
+		nband = cursor;
+		/* safety net: never leave a node unplaced, whatever shape
+		 * future events take */
+		for (i = 0; i < g->num; i++) {
+			if (band[i] < 0) {
+				band[i] = nband++;
+				lane[i] = 0;
+			}
+		}
+	}
+
+	/* geometry */
+	for (i = 0; i < g->num; i++) {
+		int t = _tg_textw(g->nodes[i].l1);
+		int t2 = _tg_textw(g->nodes[i].l2);
+		if (t2 > t) {
+			t = t2;
+		}
+		bw[i] = t + 4;
+		if (bw[i] > lane_w[lane[i]]) {
+			lane_w[lane[i]] = bw[i];
+		}
+		if (bh[i] > band_h[band[i]]) {
+			band_h[band[i]] = bh[i];
+		}
+	}
+	for (i = 1; i < 4; i++) {
+		lane_x[i] = lane_x[i - 1] + (lane_w[i - 1] > 0 ? lane_w[i - 1] + TG_LANE_GAP : 0);
+	}
+	width = lane_x[3] + lane_w[3];
+	if (width > TG_MAX_W) {
+		width = TG_MAX_W;
+	}
+	{
+		int y = 0;
+		for (i = 0; i < nband; i++) {
+			band_y[i] = y;
+			y += band_h[i] + 1;
+		}
+		height = y - 1;
+		if (height > TG_MAX_H) {
+			height = TG_MAX_H;
+		}
+	}
+	for (i = 0; i < g->num; i++) {
+		/* center each box on its lane axis so vertical edges land
+		 * exactly on box centers up and down the lane */
+		bx[i] = lane_x[lane[i]] + (lane_w[lane[i]] - bw[i]) / 2;
+		by[i] = band_y[band[i]];
+	}
+
+	for (i = 0; i < TG_MAX_H; i++) {
+		for (j = 0; j < TG_MAX_W; j++) {
+			_tg_canvas[i][j] = ' ';
+		}
+	}
+
+	/* edges */
+	for (i = 1; i < g->num; i++) {
+		const struct trace_gnode *node = &g->nodes[i];
+		int p = node->parent;
+		int pcx = bx[p] + bw[p] / 2;
+		int pbot = by[p] + bh[p] - 1;
+		int ccx = bx[i] + bw[i] / 2;
+
+		if (lane[i] == 0) {
+			int y = 0;
+			for (y = pbot + 1; y < by[i]; y++) {
+				_tg_put(y, pcx, 0x2502);
+			}
+			_tg_put(by[i] - 1, pcx, 0x25BC);
+		} else if (band[i] == band[p]) {
+			int midy = by[i] + 1;
+			int x = 0;
+			for (x = bx[p] + bw[p]; x < bx[i] - 1; x++) {
+				_tg_put(midy, x, 0x2500);
+			}
+			_tg_put(midy, bx[i] - 1, 0x25B6);
+		} else {
+			/* elbow via the rail column in the gap left of lane 1 */
+			int railx = lane_x[1] - 1;
+			int crow = pbot + 1;
+			int y = 0;
+			int x = 0;
+			for (x = pcx + 1; x < railx; x++) {
+				if (_tg_get(crow, x) == ' ') {
+					_tg_put(crow, x, 0x2500);
+				}
+			}
+			if (_tg_get(crow, pcx) == 0x2502) {
+				_tg_put(crow, pcx, 0x251C);
+			}
+			_tg_put(crow, railx, 0x2510);
+			for (y = crow + 1; y < by[i] - 1; y++) {
+				if (_tg_get(y, railx) == ' ') {
+					_tg_put(y, railx, 0x2502);
+				}
+			}
+			_tg_put(by[i] - 1, railx, 0x2514);
+			for (x = railx + 1; x < ccx; x++) {
+				if (_tg_get(by[i] - 1, x) == ' ') {
+					_tg_put(by[i] - 1, x, 0x2500);
+				}
+			}
+			_tg_put(by[i] - 1, ccx, 0x25BC);
+		}
+
+		if (node->join >= 0) {
+			int t = node->join;
+			int tcx = bx[t] + bw[t] / 2;
+			int crow = by[t] - 1;
+			int y = 0;
+			int x = 0;
+			for (y = by[i] + bh[i]; y < crow; y++) {
+				if (_tg_get(y, ccx) == ' ') {
+					_tg_put(y, ccx, 0x2502);
+				}
+			}
+			for (x = tcx + 1; x < ccx; x++) {
+				if (_tg_get(crow, x) == ' ') {
+					_tg_put(crow, x, 0x2500);
+				}
+			}
+			if (ccx > tcx) {
+				_tg_put(crow, ccx, 0x2518);
+			}
+		}
+	}
+
+	/* boxes on top of the edges */
+	for (i = 0; i < g->num; i++) {
+		int x0 = bx[i];
+		int y0 = by[i];
+		int w = bw[i];
+		int h = bh[i];
+		int x = 0;
+		int y = 0;
+		_tg_put(y0, x0, 0x250C);
+		_tg_put(y0, x0 + w - 1, 0x2510);
+		_tg_put(y0 + h - 1, x0, 0x2514);
+		_tg_put(y0 + h - 1, x0 + w - 1, 0x2518);
+		for (x = 1; x < w - 1; x++) {
+			_tg_put(y0, x0 + x, 0x2500);
+			_tg_put(y0 + h - 1, x0 + x, 0x2500);
+		}
+		for (y = 1; y < h - 1; y++) {
+			_tg_put(y0 + y, x0, 0x2502);
+			_tg_put(y0 + y, x0 + w - 1, 0x2502);
+			/* boxes occlude edges passing behind them */
+			for (x = 1; x < w - 1; x++) {
+				_tg_put(y0 + y, x0 + x, ' ');
+			}
+		}
+		_tg_textn(y0 + 1, x0 + 2, g->nodes[i].l1, w - 4);
+		if (g->nodes[i].l2[0] != '\0') {
+			_tg_textn(y0 + 2, x0 + 2, g->nodes[i].l2, w - 4);
+		}
+	}
+
+	printf("  graph (terminal):\n");
+	for (i = 0; i < height; i++) {
+		char line[TG_MAX_W * 4 + 8];
+		int pos = 0;
+		int last = -1;
+		for (j = 0; j < width; j++) {
+			if (_tg_canvas[i][j] != ' ') {
+				last = j;
+			}
+		}
+		if (last < 0) {
+			continue;
+		}
+		pos += snprintf(line + pos, sizeof(line) - pos, "  ");
+		for (j = 0; j <= last; j++) {
+			uint32_t c = _tg_canvas[i][j];
+			if (c < 0x80) {
+				line[pos++] = (char)c;
+			} else {
+				line[pos++] = (char)(0xE0 | (c >> 12));
+				line[pos++] = (char)(0x80 | ((c >> 6) & 0x3F));
+				line[pos++] = (char)(0x80 | (c & 0x3F));
+			}
+		}
+		line[pos] = '\0';
+		printf("%s\n", line);
+	}
+}
+
+static void *_smartdns_trace_server_thread(void *arg)
+{
+	(void)arg;
+	_smartdns_run();
+	return NULL;
+}
+
+static int _smartdns_trace_domain_rule(const char *domain, int qtype)
+{
+	pthread_t server_thread;
+	struct domain_rule_resolve_chain chain;
+	int i = 0;
+
+	if (_smartdns_init_pre() != 0) {
+		fprintf(stderr, "init failed.\n");
+		return -1;
+	}
+
+	if (_smartdns_init() != 0) {
+		fprintf(stderr, "init failed.\n");
+		return -1;
+	}
+
+	if (pthread_create(&server_thread, NULL, _smartdns_trace_server_thread, NULL) != 0) {
+		fprintf(stderr, "start server thread failed.\n");
+		return -1;
+	}
+	pthread_detach(server_thread);
+
+	/* give the server loop a moment to come up */
+	usleep(300 * 1000);
+
+	if (dns_server_trace_domain(domain, qtype, &chain) != 0) {
+		printf("TRACE:\n-------------------------\n%s -> trace failed\n-------------------------\n", domain);
+		fflush(stdout);
+		return -1;
+	}
+
+	printf("TRACE #%u: %s (rule: %s, pattern: %s)\n-------------------------\n", chain.trace_id, chain.domain,
+		   chain.rule_name, chain.matched_pattern[0] != '\0' ? chain.matched_pattern : "-");
+	for (i = 0; i < chain.trace_event_num; i++) {
+		const struct rule_trace_event_info *event = &chain.trace_events[i];
+		printf("  %2d. [%s] %s%s rule=%s | %s\n", i + 1, event->stage, event->action,
+			   event->terminate ? " (end)" : "", event->rule_name[0] != '\0' ? event->rule_name : "-",
+			   event->detail);
+	}
+	printf("-------------------------\n  final: rcode=%d ips=%s from=%s ping=%ums\n", chain.final_rcode,
+		   chain.final_ips[0] != '\0' ? chain.final_ips : "-", chain.final_from, chain.final_ping_ms);
+	{
+		struct trace_graph graph;
+		_trace_graph_build(&chain, &graph);
+		_smartdns_print_trace_graph_dot(&graph);
+		_smartdns_print_trace_graph_term(&graph);
+	}
+	fflush(stdout);
+	return 0;
+}
+
 #ifdef TEST
 
 static smartdns_post_func _smartdns_post = NULL;
@@ -1307,6 +1816,7 @@ int smartdns_main(int argc, char *argv[])
 										   {"clear-cache", no_argument, NULL, 259},
 										   {"query-all-servers", no_argument, NULL, 260},
 										   {"check-record-type", required_argument, NULL, 261},
+										   {"trace-domain-rule", required_argument, NULL, 262},
 										   {"help", no_argument, NULL, 'h'},
 										   {NULL, 0, NULL, 0}};
 
@@ -1392,6 +1902,9 @@ int smartdns_main(int argc, char *argv[])
 		case 261:
 			check_domain_record_type = optarg;
 			break;
+		case 262:
+			trace_domain_rule_name = optarg;
+			break;
 		default:
 			fprintf(stderr, "unknown option, please run %s -h for help.\n", argv[0]);
 			return 1;
@@ -1449,6 +1962,17 @@ int smartdns_main(int argc, char *argv[])
 		}
 		return _smartdns_check_domain_rule(check_domain_rule_name, check_domain_rule_clear_cache,
 										   check_domain_rule_query_all_servers, check_qtype);
+	}
+
+	/* Trace domain rule - starts the server briefly, then exits */
+	if (trace_domain_rule_name != NULL) {
+		int trace_qtype = _smartdns_parse_record_type(check_domain_record_type);
+		if (check_domain_record_type != NULL && trace_qtype == 0) {
+			printf("unknown record type %s, supported: A AAAA CNAME NS MX SRV TXT SOA PTR HTTPS\n",
+				   check_domain_record_type);
+			return 1;
+		}
+		return _smartdns_trace_domain_rule(trace_domain_rule_name, trace_qtype);
 	}
 
 	/* started by systemd, do not restart when crash */

@@ -336,6 +336,20 @@ struct dns_server_query_result {
 	char rdata[DNS_MAX_QUERY_RESULT_IPS_STR];                    /* generic rdata text for non-IP record types */
 };
 
+/* One rule action that actually fired while a traced request was processed
+ * by the server pipeline (Inspect Pro Max). Events are recorded in firing
+ * order; together they form the full action chain of a domain. */
+#define RULE_TRACE_MAX_EVENTS 48
+
+struct rule_trace_event_info {
+	char stage[24];        /* pipeline stage: match/route/action/query/answer/response/post/done */
+	char action[32];       /* action kind: address/soa/ignore/cname/nameserver/ipset/... */
+	char rule_name[DOMAIN_RULE_NAME_MAX_LEN]; /* rule that produced this action, "" if n/a */
+	char matched[DNS_MAX_CNAME_LEN];          /* domain the action fired for */
+	char detail[256];                         /* human readable parameters / outcome */
+	int terminate;                            /* non-zero: processing stopped after this action */
+};
+
 /* Full domain resolution chain: rule matching + actual DNS query results.
  * Populated by dns_conf_resolve_domain(), can be consumed by CLI, plugins, or API. */
 struct ip_ping_result {
@@ -388,6 +402,11 @@ struct domain_rule_resolve_chain {
 	/* Phase 7: record type */
 	int query_qtype;                               /* requested DNS record type (DNS_T_A etc.) */
 	char final_data[DNS_MAX_QUERY_RESULT_IPS_STR]; /* generic rdata text of the final answer for non-IP types */
+
+	/* Phase 8: rule trace (Inspect Pro Max, filled by dns_server_trace_domain) */
+	unsigned int trace_id;                         /* trace id of the traced request, 0 = not traced */
+	int trace_event_num;                           /* number of recorded rule action events */
+	struct rule_trace_event_info trace_events[RULE_TRACE_MAX_EVENTS]; /* actions in firing order */
 };
 
 struct dns_server_groups {

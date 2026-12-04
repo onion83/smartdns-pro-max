@@ -19,6 +19,7 @@
 #include "address.h"
 #include "context.h"
 #include "dns_server.h"
+#include "rule_trace.h"
 #include "ptr.h"
 #include "request.h"
 #include "rules.h"
@@ -126,6 +127,27 @@ int _dns_server_process_address(struct dns_request *request)
 	request->rcode = DNS_RC_NOERROR;
 	request->ip_ttl = _dns_server_get_local_ttl(request);
 	request->has_ip = 1;
+
+	if (request->trace) {
+		char detail[256];
+		char ip_str[INET6_ADDRSTRLEN];
+		int pos = 0;
+		int i = 0;
+
+		pos = snprintf(detail, sizeof(detail), "answer:");
+		if (request->qtype == DNS_T_A && address_ipv4 != NULL) {
+			for (i = 0; i < address_ipv4->addr_num && pos < (int)sizeof(detail) - INET6_ADDRSTRLEN - 2; i++) {
+				inet_ntop(AF_INET, address_ipv4->ipv4_addr[i], ip_str, sizeof(ip_str));
+				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%s%s", i ? "," : " ", ip_str);
+			}
+		} else if (request->qtype == DNS_T_AAAA && address_ipv6 != NULL) {
+			for (i = 0; i < address_ipv6->addr_num && pos < (int)sizeof(detail) - INET6_ADDRSTRLEN - 2; i++) {
+				inet_ntop(AF_INET6, address_ipv6->ipv6_addr[i], ip_str, sizeof(ip_str));
+				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%s%s", i ? "," : " ", ip_str);
+			}
+		}
+		rule_trace_add(request, "query", "address", 1, "%s", detail);
+	}
 
 	struct dns_server_post_context context;
 	_dns_server_post_context_init(&context, request);

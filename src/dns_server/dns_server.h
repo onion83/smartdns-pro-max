@@ -282,6 +282,8 @@ struct dns_request_txt {
 	char text[DNS_MAX_CNAME_LEN];
 };
 
+struct rule_trace;
+
 struct dns_request {
 	atomic_t refcnt;
 
@@ -389,6 +391,7 @@ struct dns_request {
 	DECLARE_HASHTABLE(ip_map, 4);
 
 	struct dns_request_domain_rule domain_rule;
+	struct rule_trace *trace; /* Inspect Pro Max: rule action trace, NULL unless traced */
 	int skip_domain_rule;
 	const struct dns_domain_check_orders *check_order_list;
 	int check_order;

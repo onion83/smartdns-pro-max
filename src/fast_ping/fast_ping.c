@@ -457,6 +457,46 @@ static void _fast_ping_period_run(void)
 	}
 }
 
+/* The shared ICMP/UDP/TCP-SYN sockets are registered in epoll with pointers
+ * to the singleton hosts embedded in the global ping struct. Those hosts live
+ * forever and are never in the address map, so events carrying their pointers
+ * need no lifetime validation. */
+static int _fast_ping_is_singleton_host(struct ping_host_struct *ping_host)
+{
+	return ping_host == &ping.icmp_host || ping_host == &ping.icmp6_host || ping_host == &ping.udp_host ||
+		   ping_host == &ping.udp6_host || ping_host == &ping.tcp_syn_host || ping_host == &ping.tcp_syn6_host;
+}
+
+/* Take a reference on the per-host target of an epoll event. The event only
+ * carries a bare pointer, and EPOLL_CTL_DEL does not retract events that an
+ * in-progress epoll_wait has already returned, so a concurrent
+ * fast_ping_stop() can remove the host from the map and free it while the
+ * worker is about to process its last event. Re-validate the pointer against
+ * the address map under map_lock, comparing pointer identity only (the
+ * candidate itself is never dereferenced), and take the reference while the
+ * map still guarantees the host is alive, the same pattern the ICMP/TCP-SYN
+ * receive paths and _fast_ping_period_run already use. Returns NULL for a
+ * stale event, which the caller must drop. */
+static struct ping_host_struct *_fast_ping_host_get_by_event_ptr(struct ping_host_struct *event_host)
+{
+	struct ping_host_struct *ping_host = NULL;
+	struct hlist_node *tmp = NULL;
+	unsigned long i = 0;
+
+	pthread_mutex_lock(&ping.map_lock);
+	hash_for_each_safe(ping.addrmap, i, tmp, ping_host, addr_node)
+	{
+		if (ping_host == event_host) {
+			_fast_ping_host_get(ping_host);
+			pthread_mutex_unlock(&ping.map_lock);
+			return ping_host;
+		}
+	}
+	pthread_mutex_unlock(&ping.map_lock);
+
+	return NULL;
+}
+
 static void *_fast_ping_work(void *arg)
 {
 	struct epoll_event events[PING_MAX_EVENTS + 1];
@@ -523,8 +563,20 @@ static void *_fast_ping_work(void *arg)
 				continue;
 			}
 
-			struct ping_host_struct *ping_host = (struct ping_host_struct *)event->data.ptr;
+			struct ping_host_struct *event_host = (struct ping_host_struct *)event->data.ptr;
+			if (_fast_ping_is_singleton_host(event_host)) {
+				_fast_ping_process(event_host, event, &tvnow);
+				continue;
+			}
+
+			struct ping_host_struct *ping_host = _fast_ping_host_get_by_event_ptr(event_host);
+			if (ping_host == NULL) {
+				/* stale event: the host has been stopped and removed */
+				continue;
+			}
+
 			_fast_ping_process(ping_host, event, &tvnow);
+			_fast_ping_host_put(ping_host);
 		}
 	}
 

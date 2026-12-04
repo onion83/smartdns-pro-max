@@ -1097,6 +1097,7 @@ const DNS_MAX_CHECK_SERVERS: usize = 64;
 const DNS_SERVER_INFO_STR_LEN: usize = 256;
 const DNS_MAX_QUERY_RESULT_IPS: usize = 16;
 const DNS_MAX_QUERY_RESULT_IPS_STR: usize = 46 * DNS_MAX_QUERY_RESULT_IPS; // INET6_ADDRSTRLEN(46) * 16
+const RULE_TRACE_MAX_EVENTS: usize = 48;
 
 #[repr(C)]
 struct DnsServerQueryResult {
@@ -1117,6 +1118,17 @@ pub struct IpPingResult {
     pub addr_type: i32,
     pub ping_time: i32,
     pub is_timeout: i32,
+}
+
+/// Mirror of C `struct rule_trace_event_info` (Inspect Pro Max rule trace).
+#[repr(C)]
+struct RuleTraceEventInfo {
+    stage: [u8; 24],
+    action: [u8; 32],
+    rule_name: [u8; DOMAIN_RULE_NAME_MAX_LEN],
+    matched: [u8; DNS_MAX_CNAME_LEN],
+    detail: [u8; 256],
+    terminate: i32,
 }
 
 #[repr(C)]
@@ -1150,6 +1162,9 @@ struct DomainRuleResolveChain {
     ping_results: [IpPingResult; 8],
     query_qtype: i32,
     final_data: [u8; DNS_MAX_QUERY_RESULT_IPS_STR],
+    trace_id: u32,
+    trace_event_num: i32,
+    trace_events: [RuleTraceEventInfo; RULE_TRACE_MAX_EVENTS],
 }
 
 extern "C" {
@@ -1164,6 +1179,79 @@ extern "C" {
         query_all_servers: i32,
         qtype: i32,
     ) -> i32;
+}
+
+/// Trace a domain through the running server pipeline (Inspect Pro Max).
+/// Calls C `dns_server_trace_domain()` via FFI: a real query is issued with
+/// rule tracing enabled, and the rule actions that actually fired are
+/// returned as JSON in firing order. The server must be running.
+pub fn trace_domain_chain(domain: &str, qtype: i32) -> Result<serde_json::Value, String> {
+    let domain_cstr = CString::new(domain).map_err(|e| e.to_string())?;
+    unsafe {
+        let mut chain: DomainRuleResolveChain = std::mem::zeroed();
+
+        /* bindgen already declares dns_server_trace_domain in smartdns_c
+         * (from smartdns.h) against its generated chain struct; the manual
+         * mirror above has an identical layout, so cast the pointer. */
+        let ret = smartdns_c::dns_server_trace_domain(
+            domain_cstr.as_ptr(),
+            qtype,
+            &mut chain as *mut DomainRuleResolveChain as *mut smartdns_c::domain_rule_resolve_chain,
+        );
+        if ret != 0 {
+            return Err(format!("dns_server_trace_domain failed for '{}'", domain));
+        }
+
+        let cstr = |buf: &[u8]| {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            String::from_utf8_lossy(&buf[..end]).into_owned()
+        };
+
+        let action_str = match chain.action {
+            0 => "NONE",        // DOMAIN_ACTION_NONE
+            1 => "ADDRESS",     // DOMAIN_ACTION_ADDRESS
+            2 => "NAMESERVER",  // DOMAIN_ACTION_NAMESERVER
+            _ => "UNKNOWN",
+        };
+
+        let final_rcode_str = match chain.final_rcode {
+            -1 => "NO_ANSWER",
+            0 => "NOERROR",
+            1 => "FORMERR",
+            2 => "SERVFAIL",
+            3 => "NXDOMAIN",
+            _ => "UNKNOWN",
+        };
+
+        let mut trace_events = Vec::new();
+        for i in 0..chain.trace_event_num {
+            let ev = &chain.trace_events[i as usize];
+            trace_events.push(serde_json::json!({
+                "stage": cstr(&ev.stage),
+                "action": cstr(&ev.action),
+                "rule_name": cstr(&ev.rule_name),
+                "matched": cstr(&ev.matched),
+                "detail": cstr(&ev.detail),
+                "terminate": ev.terminate != 0,
+            }));
+        }
+
+        Ok(serde_json::json!({
+            "domain": cstr(&chain.domain),
+            "rule_name": cstr(&chain.rule_name),
+            "matched_pattern": cstr(&chain.matched_pattern),
+            "action": action_str,
+            "group_name": cstr(&chain.group_name),
+            "final_rcode": final_rcode_str,
+            "final_rcode_num": chain.final_rcode,
+            "final_ips": cstr(&chain.final_ips),
+            "final_from": cstr(&chain.final_from),
+            "final_ping_ms": chain.final_ping_ms,
+            "query_qtype": chain.query_qtype,
+            "trace_id": chain.trace_id,
+            "trace_events": trace_events,
+        }))
+    }
 }
 
 /// Resolve a domain through the full rule-matching + DNS query chain.

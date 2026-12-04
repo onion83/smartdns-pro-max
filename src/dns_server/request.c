@@ -23,6 +23,7 @@
 #include "ddr.h"
 #include "dns64.h"
 #include "dns_server.h"
+#include "rule_trace.h"
 #include "dualstack.h"
 #include "mdns.h"
 #include "neighbor.h"
@@ -177,6 +178,11 @@ static void _dns_server_delete_request(struct dns_request *request)
 
 	if (request->original_domain) {
 		free(request->original_domain);
+	}
+
+	if (request->trace) {
+		rule_trace_put(request->trace);
+		request->trace = NULL;
 	}
 
 	memset(request, 0, sizeof(*request));
@@ -728,6 +734,12 @@ int _dns_server_process_srv(struct dns_request *request)
 		list_add_tail(&srv->list, &request->srv_list);
 	}
 
+	if (!list_empty(&request->srv_list)) {
+		struct dns_request_srv *first_srv = list_first_entry(&request->srv_list, struct dns_request_srv, list);
+		rule_trace_add(request, "answer", "srv", 0, "answer: %s:%d prio=%d weight=%d", first_srv->host,
+				   first_srv->port, first_srv->priority, first_srv->weight);
+	}
+
 	struct dns_server_post_context context;
 	_dns_server_post_context_init(&context, request);
 	context.do_audit = 1;
@@ -760,6 +772,11 @@ static int _dns_server_process_txt(struct dns_request *request)
 		}
 		safe_strncpy(txt->text, txt_record->text, sizeof(txt->text));
 		list_add_tail(&txt->list, &request->txt_list);
+	}
+
+	if (!list_empty(&request->txt_list)) {
+		struct dns_request_txt *first_txt = list_first_entry(&request->txt_list, struct dns_request_txt, list);
+		rule_trace_add(request, "answer", "txt", 0, "answer: %s", first_txt->text);
 	}
 
 	struct dns_server_post_context context;
@@ -828,6 +845,7 @@ struct dns_request *_dns_server_new_child_request(struct dns_request *request, c
 	child_request->prefetch_flags = request->prefetch_flags;
 	child_request->child_callback = child_callback;
 	child_request->parent_request = request;
+	child_request->trace = rule_trace_get(request->trace);
 	child_request->qtype = qtype;
 	child_request->qclass = request->qclass;
 	child_request->conf = request->conf;
@@ -998,6 +1016,11 @@ int _dns_server_process_https_svcb(struct dns_request *request)
 	}
 
 	if (!list_empty(&request->https_svcb_list)) {
+		struct dns_request_https *first_svcb =
+			list_first_entry(&request->https_svcb_list, struct dns_request_https, list);
+		rule_trace_add(request, "answer", "https", 0, "answer: target=%s port=%d prio=%d", first_svcb->target,
+				   first_svcb->port, first_svcb->priority);
+
 		request->rcode = DNS_RC_NOERROR;
 
 		struct dns_server_post_context context;

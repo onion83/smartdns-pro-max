@@ -18,6 +18,7 @@
 
 #include "ip_rule.h"
 #include "dns_server.h"
+#include "rule_trace.h"
 #include "neighbor.h"
 #include "rules.h"
 #include "soa.h"
@@ -123,8 +124,11 @@ static int _dns_server_ip_rule_check(struct dns_request *request, struct dns_ip_
 			if (rule_flags->flags & IP_RULE_FLAG_IP_IGNORE) {
 				uint32_t domain_flags = _dns_server_get_rule_flags(request);
 				if (domain_flags & DOMAIN_FLAG_NO_IGNORE_IP) {
+					rule_trace_add(request, "action", "--no-ignore-ip", 0,
+								   "ignore-ip rule not applied for this domain");
 					goto rule_not_found;
 				}
+				rule_trace_add(request, "action", "ignore-ip", 0, "answer ip ignored by ip rule");
 				goto skip;
 			}
 		}

@@ -767,81 +767,94 @@ copy_out:
 		char marks[DNS_MAX_CHECK_SERVERS][DNS_SERVER_INFO_STR_LEN];
 		int mark_num = 0;
 		int j = 0;
-		int inserted = 0;
+		/* If no server was contacted at all (answered from cache, hosts or
+		 * address rules) the "no answer" markers would be misleading. */
+		int has_server_events = 0;
 
-		for (i = 0; i < chain->server_num && i < DNS_MAX_CHECK_SERVERS; i++) {
-			const char *srv = chain->servers[i];
-			const char *p = strstr(srv, "://");
-			const char *c = NULL;
-			char ip[DNS_MAX_IPLEN];
-			size_t len = 0;
-			int answered = 0;
-
-			p = p ? p + 3 : srv;
-			if (p[0] == '[') {
-				const char *e = strchr(p, ']');
-				len = e ? (size_t)(e - p + 1) : strlen(p);
-			} else {
-				c = strchr(p, ':');
-				len = c ? (size_t)(c - p) : strlen(p);
+		pthread_mutex_lock(&trace->lock);
+		for (j = 0; j < trace->event_count; j++) {
+			if (strncmp(trace->events[j].action, "server", sizeof(trace->events[j].action)) == 0) {
+				has_server_events = 1;
+				break;
 			}
-			if (len >= sizeof(ip)) {
-				len = sizeof(ip) - 1;
-			}
-			memcpy(ip, p, len);
-			ip[len] = '\0';
+		}
+		pthread_mutex_unlock(&trace->lock);
 
-			pthread_mutex_lock(&trace->lock);
-			for (j = 0; j < trace->event_count; j++) {
-				if (strncmp(trace->events[j].action, "server", sizeof(trace->events[j].action)) != 0) {
+		if (has_server_events) {
+			for (i = 0; i < chain->server_num && i < DNS_MAX_CHECK_SERVERS; i++) {
+				const char *srv = chain->servers[i];
+				const char *p = strstr(srv, "://");
+				const char *c = NULL;
+				char ip[DNS_MAX_IPLEN];
+				size_t len = 0;
+				int answered = 0;
+
+				p = p ? p + 3 : srv;
+				if (p[0] == '[') {
+					const char *e = strchr(p, ']');
+					len = e ? (size_t)(e - p + 1) : strlen(p);
+				} else {
+					c = strchr(p, ':');
+					len = c ? (size_t)(c - p) : strlen(p);
+				}
+				if (len >= sizeof(ip)) {
+					len = sizeof(ip) - 1;
+				}
+				memcpy(ip, p, len);
+				ip[len] = '\0';
+
+				pthread_mutex_lock(&trace->lock);
+				for (j = 0; j < trace->event_count; j++) {
+					if (strncmp(trace->events[j].action, "server", sizeof(trace->events[j].action)) != 0) {
+						continue;
+					}
+					if (strstr(trace->events[j].detail, ip) != NULL) {
+						answered = 1;
+						break;
+					}
+				}
+				pthread_mutex_unlock(&trace->lock);
+
+				if (answered) {
 					continue;
 				}
-				if (strstr(trace->events[j].detail, ip) != NULL) {
-					answered = 1;
-					break;
+				safe_strncpy(marks[mark_num], srv, DNS_SERVER_INFO_STR_LEN);
+				{
+					size_t mlen = strlen(marks[mark_num]);
+					snprintf(marks[mark_num] + mlen, DNS_SERVER_INFO_STR_LEN - mlen, " no answer (timeout)");
 				}
+				mark_num++;
 			}
-			pthread_mutex_unlock(&trace->lock);
-
-			if (answered) {
-				continue;
-			}
-			safe_strncpy(marks[mark_num], srv, DNS_SERVER_INFO_STR_LEN);
-			{
-				size_t mlen = strlen(marks[mark_num]);
-				snprintf(marks[mark_num] + mlen, DNS_SERVER_INFO_STR_LEN - mlen, " no answer (timeout)");
-			}
-			mark_num++;
 		}
 
 		chain->trace_id = trace->id;
 		chain->trace_event_num = 0;
+		/* The result callback fires during cache/hosts processing, before the
+		 * terminal cache/hosts event is recorded; a plain copy would put
+		 * "done" before "cache". Keep main-path events first, "done" last. */
 		for (i = 0; i < trace->event_count; i++) {
-			if (inserted == 0 && strncmp(trace->events[i].stage, "done", sizeof(trace->events[i].stage)) == 0) {
-				for (j = 0; j < mark_num && chain->trace_event_num < RULE_TRACE_MAX_EVENTS; j++) {
-					struct rule_trace_event_info *ev = &chain->trace_events[chain->trace_event_num++];
-					safe_strncpy(ev->stage, "query", sizeof(ev->stage));
-					safe_strncpy(ev->action, "server", sizeof(ev->action));
-					safe_strncpy(ev->rule_name, "", sizeof(ev->rule_name));
-					safe_strncpy(ev->matched, chain->domain, sizeof(ev->matched));
-					safe_strncpy(ev->detail, marks[j], sizeof(ev->detail));
-					ev->terminate = 0;
-				}
-				inserted = 1;
+			if (strncmp(trace->events[i].stage, "done", sizeof(trace->events[i].stage)) == 0) {
+				continue;
 			}
 			if (chain->trace_event_num < RULE_TRACE_MAX_EVENTS) {
 				chain->trace_events[chain->trace_event_num++] = trace->events[i];
 			}
 		}
-		if (inserted == 0) {
-			for (j = 0; j < mark_num && chain->trace_event_num < RULE_TRACE_MAX_EVENTS; j++) {
-				struct rule_trace_event_info *ev = &chain->trace_events[chain->trace_event_num++];
-				safe_strncpy(ev->stage, "query", sizeof(ev->stage));
-				safe_strncpy(ev->action, "server", sizeof(ev->action));
-				safe_strncpy(ev->rule_name, "", sizeof(ev->rule_name));
-				safe_strncpy(ev->matched, chain->domain, sizeof(ev->matched));
-				safe_strncpy(ev->detail, marks[j], sizeof(ev->detail));
-				ev->terminate = 0;
+		for (j = 0; j < mark_num && chain->trace_event_num < RULE_TRACE_MAX_EVENTS; j++) {
+			struct rule_trace_event_info *ev = &chain->trace_events[chain->trace_event_num++];
+			safe_strncpy(ev->stage, "query", sizeof(ev->stage));
+			safe_strncpy(ev->action, "server", sizeof(ev->action));
+			safe_strncpy(ev->rule_name, "", sizeof(ev->rule_name));
+			safe_strncpy(ev->matched, chain->domain, sizeof(ev->matched));
+			safe_strncpy(ev->detail, marks[j], sizeof(ev->detail));
+			ev->terminate = 0;
+		}
+		for (i = 0; i < trace->event_count; i++) {
+			if (strncmp(trace->events[i].stage, "done", sizeof(trace->events[i].stage)) != 0) {
+				continue;
+			}
+			if (chain->trace_event_num < RULE_TRACE_MAX_EVENTS) {
+				chain->trace_events[chain->trace_event_num++] = trace->events[i];
 			}
 		}
 	}

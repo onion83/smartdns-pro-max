@@ -1328,10 +1328,21 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 	int pending_up[TRACE_GRAPH_MAX_NODES];
 	int pending_num = 0;
 	int last_up = -1;
+	int cache_hit = 0;
 	int i = 0;
 
 	g->num = 0;
 	_trace_graph_add(g, TG_ROOT, -1, chain->domain, "");
+
+	/* A cache hit answers without contacting any server: skip the
+	 * nameserver node so the graph reads domain -> cache -> answer. */
+	for (i = 0; i < chain->trace_event_num; i++) {
+		if (strcmp(chain->trace_events[i].stage, "query") == 0 &&
+			strcmp(chain->trace_events[i].action, "cache") == 0) {
+			cache_hit = 1;
+			break;
+		}
+	}
 
 	for (i = 0; i < chain->trace_event_num; i++) {
 		const struct rule_trace_event_info *event = &chain->trace_events[i];
@@ -1339,6 +1350,10 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 		int idx = 0;
 
 		if (strcmp(event->stage, "match") == 0) {
+			continue;
+		}
+
+		if (cache_hit != 0 && strcmp(event->action, "nameserver") == 0) {
 			continue;
 		}
 
@@ -1376,7 +1391,11 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 			}
 			_trace_graph_add(g, TG_MAIN, last_main, "answer", token[0] != '\0' ? token : "no ip");
 		} else {
-			_trace_graph_add(g, TG_MAIN, last_main, event->action, "");
+			const char *l2 = "";
+			if (strcmp(event->action, "cache") == 0 || strcmp(event->action, "hosts") == 0) {
+				l2 = event->detail;
+			}
+			_trace_graph_add(g, TG_MAIN, last_main, event->action, l2);
 		}
 		idx = g->num - 1;
 		while (pending_num > 0) {

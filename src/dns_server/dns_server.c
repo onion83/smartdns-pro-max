@@ -820,9 +820,24 @@ static int _dns_server_process(struct dns_server_conn_head *conn, struct epoll_e
 	return ret;
 }
 
+/* Set by --trace-domain-rule: run the query pipeline without creating any
+ * listen socket, so the trace does not occupy port 53 or conflict with an
+ * already-running instance. */
+static int _dns_server_no_bind = 0;
+
+void dns_server_set_no_bind(int no_bind)
+{
+	_dns_server_no_bind = no_bind;
+}
+
 static int _dns_server_socket(void)
 {
 	int i = 0;
+
+	if (_dns_server_no_bind) {
+		tlog(TLOG_INFO, "no-bind mode: skip binding listen sockets");
+		return 0;
+	}
 
 	for (i = 0; i < dns_conf.bind_ip_num; i++) {
 		struct dns_bind_ip *bind_ip = &dns_conf.bind_ip[i];

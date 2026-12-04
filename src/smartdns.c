@@ -125,7 +125,7 @@ static void _help(void)
 		"  --cache-print [file]  print cache.\n"
 		"  --is-quic-supported   is quic http3 supported.\n"
 		"  --check-domain-rule [domain]  check which rule group a domain matches.\n"
-		"  --trace-domain-rule [domain]  trace the full rule action chain of a domain (starts the server briefly).\n"
+		"  --trace-domain-rule [domain]  trace the full rule action chain of a domain (no listen socket is bound).\n"
 		"  --clear-cache         clear cached entries of the checked domain first, then re-query.\n"
 		"  --query-all-servers   query all servers in the group (including fallback), results are not cached.\n"
 		"  --check-record-type   record type for --check-domain-rule: A AAAA CNAME NS MX SRV TXT SOA PTR HTTPS (default A).\n"
@@ -1714,6 +1714,12 @@ static int _smartdns_trace_domain_rule(const char *domain, int qtype)
 	pthread_t server_thread;
 	struct domain_rule_resolve_chain chain;
 	int i = 0;
+
+	/* Trace shares the query pipeline of the server but, like
+	 * --check-domain-rule, must not require exclusive access to the listen
+	 * addresses: skip all binds so it works beside a running instance and
+	 * without root. */
+	dns_server_set_no_bind(1);
 
 	if (_smartdns_init_pre() != 0) {
 		fprintf(stderr, "init failed.\n");

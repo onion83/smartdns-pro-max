@@ -127,6 +127,12 @@ struct domain_rule_resolve_chain;
  * (Inspect Pro Max). The server must be running. Returns 0 on success. */
 int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_resolve_chain *chain);
 
+/* Skip creating the listen sockets of the configured bind directives. Used by
+ * the --trace-domain-rule CLI so the trace shares the query pipeline of the
+ * server without occupying port 53 and without conflicting with a running
+ * instance. Must be called before dns_server_init(). */
+void dns_server_set_no_bind(int no_bind);
+
 #ifdef __cplusplus
 }
 #endif

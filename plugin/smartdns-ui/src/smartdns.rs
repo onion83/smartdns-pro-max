@@ -1214,6 +1214,37 @@ pub fn trace_domain_chain(domain: &str, qtype: i32) -> Result<serde_json::Value,
             _ => "UNKNOWN",
         };
 
+        let response_mode_str = match chain.response_mode {
+            0 => "FIRST_PING_IP",
+            1 => "FASTEST_IP",
+            2 => "FASTEST_RESPONSE",
+            _ => "UNKNOWN",
+        };
+
+        let mut query_results = Vec::new();
+        for i in 0..chain.query_result_num {
+            let qr = &chain.query_results[i as usize];
+            let rcode_str = match qr.rcode {
+                -1 => "TIMEOUT",
+                0 => "NOERROR",
+                1 => "FORMERR",
+                2 => "SERVFAIL",
+                3 => "NXDOMAIN",
+                _ => "UNKNOWN",
+            };
+            query_results.push(serde_json::json!({
+                "server": cstr(&qr.server),
+                "rcode": rcode_str,
+                "rcode_num": qr.rcode,
+                "cname": cstr(&qr.cname),
+                "ips": cstr(&qr.ips),
+                "ip_count": qr.ip_count,
+                "rdata": cstr(&qr.rdata),
+                "ttl": qr.ttl,
+                "ping_ms": qr.ping_ms,
+            }));
+        }
+
         let final_rcode_str = match chain.final_rcode {
             -1 => "NO_ANSWER",
             0 => "NOERROR",
@@ -1222,6 +1253,12 @@ pub fn trace_domain_chain(domain: &str, qtype: i32) -> Result<serde_json::Value,
             3 => "NXDOMAIN",
             _ => "UNKNOWN",
         };
+
+        let mut servers = Vec::new();
+        for i in 0..chain.server_num {
+            let srv = &chain.servers[i as usize];
+            servers.push(cstr(srv));
+        }
 
         let mut trace_events = Vec::new();
         for i in 0..chain.trace_event_num {
@@ -1236,18 +1273,50 @@ pub fn trace_domain_chain(domain: &str, qtype: i32) -> Result<serde_json::Value,
             }));
         }
 
+        /* Field set identical to resolve_domain_chain() so the UI result card
+         * renders the same sections for both paths, plus the trace fields. */
         Ok(serde_json::json!({
             "domain": cstr(&chain.domain),
             "rule_name": cstr(&chain.rule_name),
             "matched_pattern": cstr(&chain.matched_pattern),
             "action": action_str,
+            "address": cstr(&chain.address),
             "group_name": cstr(&chain.group_name),
+            "server_num": chain.server_num,
+            "servers": servers,
+            "query_results": query_results,
             "final_rcode": final_rcode_str,
             "final_rcode_num": chain.final_rcode,
             "final_ips": cstr(&chain.final_ips),
+            "final_cname": cstr(&chain.final_cname),
             "final_from": cstr(&chain.final_from),
+            "final_ttl": chain.final_ttl,
             "final_ping_ms": chain.final_ping_ms,
             "query_qtype": chain.query_qtype,
+            "final_data": cstr(&chain.final_data),
+            "speed_check_enabled": chain.speed_check_enabled,
+            "response_mode": response_mode_str,
+            "cache_result": {
+                "hit": chain.cache_hit,
+                "ttl": chain.cache_ttl,
+                "speed": chain.cache_speed,
+                "rcode": chain.cache_rcode,
+                "from_group": cstr(&chain.cache_from_group),
+                "ips": cstr(&chain.cache_ips),
+                "cname": cstr(&chain.cache_cname),
+            },
+            "ping_results": (0..chain.ping_result_num as usize)
+                .map(|i| {
+                    let pr = &chain.ping_results[i];
+                    serde_json::json!({
+                        "ip": cstr(&pr.ip),
+                        "addr_type": pr.addr_type,
+                        "ping_time": pr.ping_time,
+                        "ping_ms": if pr.ping_time > 0 { pr.ping_time / 10 } else { -1 },
+                        "is_timeout": pr.is_timeout,
+                    })
+                })
+                .collect::<Vec<_>>(),
             "trace_id": chain.trace_id,
             "trace_events": trace_events,
         }))

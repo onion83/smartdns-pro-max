@@ -1295,8 +1295,12 @@ enum trace_gnode_kind {
 };
 
 struct trace_gnode {
-	char l1[48];
-	char l2[64];
+	/* Labels must be able to hold a whole event detail: the DOT output is
+	 * compared against (and consumed alongside) the event list, so clipping
+	 * here made the two disagree for long ipset/nftset/IPv6 lists. The
+	 * terminal renderer clips to the box width anyway (_tg_textw). */
+	char l1[256];
+	char l2[256];
 	int kind;
 	int parent; /* node index, -1 for root */
 	int join;   /* upstream only: node index of the answer it joins into */
@@ -1340,7 +1344,7 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 	 * structural heuristics here anymore. */
 	for (i = 0; i < chain->trace_event_num && i < RULE_TRACE_MAX_EVENTS; i++) {
 		const struct rule_trace_event_info *event = &chain->trace_events[i];
-		char token[128];
+		char token[256];
 		int parent = 0;
 		int node_idx = 0;
 

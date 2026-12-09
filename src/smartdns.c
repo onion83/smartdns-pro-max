@@ -1149,6 +1149,34 @@ static const char *_action_to_string(enum domain_rule_action action)
 }
 
 /**
+ * Print the final answer of a chain. Shared by the cache-hit and the live
+ * query paths. The asynchronous client pipeline does not report a per-server
+ * round-trip time, so no ms value is printed.
+ */
+static void _print_chain_final(const struct domain_rule_resolve_chain *chain)
+{
+	if (chain->final_ips[0] != '\0') {
+		if (chain->final_ttl > 0) {
+			printf("%s (TTL=%u)", chain->final_ips, chain->final_ttl);
+		} else {
+			printf("%s", chain->final_ips);
+		}
+	} else if (chain->final_data[0] != '\0') {
+		if (chain->final_ttl > 0) {
+			printf("%s (TTL=%u)", chain->final_data, chain->final_ttl);
+		} else {
+			printf("%s", chain->final_data);
+		}
+	} else if (chain->final_cname[0] != '\0') {
+		printf("CNAME -> %s", chain->final_cname);
+	} else if (chain->final_rcode > 0) {
+		printf("rcode=%d", chain->final_rcode);
+	} else {
+		printf("\xe6\x97\xa0\xe5\x93\x8d\xe5\xba\x94");
+	}
+}
+
+/**
  * Print the full resolution chain from a domain_rule_resolve_chain struct.
  */
 static void _print_resolve_chain(const struct domain_rule_resolve_chain *chain)
@@ -1170,7 +1198,10 @@ static void _print_resolve_chain(const struct domain_rule_resolve_chain *chain)
 			}
 			printf(")");
 		}
-		if (chain->query_result_num > 0) {
+		if (chain->cache_hit) {
+			printf(" -> [\xe7\xbc\x93\xe5\xad\x98\xe5\x91\xbd\xe4\xb8\xad] ");
+			_print_chain_final(chain);
+		} else if (chain->query_result_num > 0) {
 			printf(" -> [\xe8\x81\x9a\xe5\x90\x88\xe6\x9f\xa5\xe8\xaf\xa2\xe7\xbb\x93\xe6\x9e\x9c]\n");
 			for (int i = 0; i < chain->query_result_num; i++) {
 				const struct dns_server_query_result *qr = &chain->query_results[i];
@@ -1179,35 +1210,29 @@ static void _print_resolve_chain(const struct domain_rule_resolve_chain *chain)
 				} else if (qr->rcode != 0) {
 					printf("    %s: rcode=%d\n", qr->server, qr->rcode);
 				} else if (qr->ip_count > 0) {
-					printf("    %s: %ums %s TTL=%u\n", qr->server, qr->ping_ms, qr->ips, qr->ttl);
+					printf("    %s: %s TTL=%u\n", qr->server, qr->ips, qr->ttl);
 				} else if (qr->cname[0] != '\0') {
-					printf("    %s: %ums CNAME -> %s\n", qr->server, qr->ping_ms, qr->cname);
+					printf("    %s: CNAME -> %s\n", qr->server, qr->cname);
 				} else {
-					printf("    %s: %ums \xe7\xa9\xba\xe5\xba\x94\xe7\xad\x94\n", qr->server, qr->ping_ms);
+					printf("    %s: \xe7\xa9\xba\xe5\xba\x94\xe7\xad\x94\n", qr->server);
 				}
 			}
 			printf(" -> [\xe6\x9c\x80\xe7\xbb\x88\xe8\xbf\x94\xe5\x9b\x9e\xe7\xbb\x93\xe6\x9e\x9c] ");
-			if (chain->final_ips[0] != '\0') {
-				printf("%s (from %s, %ums, TTL=%u)", chain->final_ips, chain->final_from, chain->final_ping_ms,
-					   chain->final_ttl);
-			} else if (chain->final_data[0] != '\0') {
-				printf("%s (from %s, %ums, TTL=%u)", chain->final_data, chain->final_from, chain->final_ping_ms,
-					   chain->final_ttl);
-			} else if (chain->final_cname[0] != '\0') {
-				printf("CNAME -> %s (from %s, %ums)", chain->final_cname, chain->final_from, chain->final_ping_ms);
-			} else if (chain->final_rcode > 0) {
-				printf("rcode=%d (from %s)", chain->final_rcode, chain->final_from);
-			} else {
-				printf("\xe6\x97\xa0\xe5\x93\x8d\xe5\xba\x94");
-			}
+			_print_chain_final(chain);
+		} else if (chain->server_num > 0) {
+			/* The pipeline reports a failed exchange only as the aggregate
+			 * rcode, so an all-timeout query has no per-server rows. */
+			printf(" -> [\xe6\x97\xa0\xe4\xb8\x8a\xe6\xb8\xb8\xe5\xba\x94\xe7\xad\x94]");
 		} else {
-			printf(" -> [\xe6\x97\xa0\xe5\x8f\xaf\xe7\x94\xa8 UDP \xe6\x9c\x8d\xe5\x8a\xa1\xe5\x99\xa8]");
+			printf(" -> [\xe6\x9c\xaa\xe9\x85\x8d\xe7\xbd\xae\xe4\xb8\x8a\xe6\xb8\xb8\xe6\x9c\x8d\xe5\x8a\xa1\xe5\x99\xa8]");
 		}
 		break;
 	}
 
 	printf("\n-------------------------\n");
 }
+
+static int _smartdns_trace_domain_rule(const char *domain, int qtype, int clear_cache, int query_all_servers);
 
 /**
  * CLI: check which rule a domain matches, show the full resolution chain.
@@ -1246,23 +1271,13 @@ static int _smartdns_check_domain_rule(const char *domain, int clear_cache, int 
 
 	tlog_setlevel(saved_level);
 
-	/* Build full resolution chain via structured API */
-	struct domain_rule_resolve_chain chain;
-	if (dns_conf_resolve_domain_ex(domain, &chain, clear_cache, query_all_servers, qtype) != 0) {
-		printf("RESULT:\n-------------------------\n%s -> [PASS] -> NONE -> check failed\n-------------------------\n", domain);
-		return -1;
-	}
-
-	/* Output the chain from structured data */
-	_print_resolve_chain(&chain);
-
-	/* Execution chain: run the same query through the server pipeline with
-	 * rule tracing enabled (no listen sockets bound) and render the action
-	 * events plus the DAG graphs. Failures here do not fail the check. */
+	/* Rule match, per-server replies and the final answer all come from one
+	 * query through the real server pipeline (all upstream types, cache,
+	 * speed check, response_mode), so the CLI cannot drift from the runtime
+	 * behaviour or from the WebUI. */
 	printf("\n");
 	fflush(stdout);
-	_smartdns_trace_domain_rule(domain, qtype, clear_cache, query_all_servers);
-	return 0;
+	return _smartdns_trace_domain_rule(domain, qtype, clear_cache, query_all_servers);
 }
 
 /* Extract a "key=value" style token from an event detail string. */
@@ -1801,10 +1816,14 @@ static int _smartdns_trace_domain_rule(const char *domain, int qtype, int clear_
 	usleep(300 * 1000);
 
 	if (dns_server_trace_domain(domain, qtype, &chain, clear_cache, query_all_servers) != 0) {
-		printf("TRACE:\n-------------------------\n%s -> trace failed\n-------------------------\n", domain);
+		printf("RESULT:\n-------------------------\n%s -> [PASS] -> NONE -> check failed\n-------------------------\n",
+			   domain);
 		fflush(stdout);
 		goto errout;
 	}
+
+	_print_resolve_chain(&chain);
+	printf("\n");
 
 	printf("TRACE #%u: %s (rule: %s, pattern: %s)\n-------------------------\n", chain.trace_id, chain.domain,
 		   chain.rule_name, chain.matched_pattern[0] != '\0' ? chain.matched_pattern : "-");
@@ -1814,8 +1833,8 @@ static int _smartdns_trace_domain_rule(const char *domain, int qtype, int clear_
 			   event->terminate ? " (end)" : "", event->rule_name[0] != '\0' ? event->rule_name : "-",
 			   event->detail);
 	}
-	printf("-------------------------\n  final: rcode=%d ips=%s from=%s ping=%ums\n", chain.final_rcode,
-		   chain.final_ips[0] != '\0' ? chain.final_ips : "-", chain.final_from, chain.final_ping_ms);
+	printf("-------------------------\n  final: rcode=%d ips=%s TTL=%u\n", chain.final_rcode,
+		   chain.final_ips[0] != '\0' ? chain.final_ips : "-", chain.final_ttl);
 	{
 		struct trace_graph graph;
 		_trace_graph_build(&chain, &graph);

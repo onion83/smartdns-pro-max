@@ -148,7 +148,7 @@ static void _dns_server_trace_record_server_result(struct dns_request *request, 
 	struct rule_trace_server_result rr;
 	struct dns_server_query_result qr;
 	const char *prefix = "";
-	char server[DNS_SERVER_INFO_STR_LEN];
+	char server_str[DNS_SERVER_INFO_STR_LEN];
 	int port = 0;
 
 	switch (dns_client_get_server_type(server_info)) {
@@ -176,13 +176,13 @@ static void _dns_server_trace_record_server_result(struct dns_request *request, 
 
 	port = dns_client_get_server_port(server_info);
 	if (port > 0 && port != DEFAULT_DNS_PORT) {
-		snprintf(server, sizeof(server), "%s%s:%d", prefix, dns_client_get_server_ip(server_info), port);
+		snprintf(server_str, sizeof(server_str), "%s%s:%d", prefix, dns_client_get_server_ip(server_info), port);
 	} else {
-		snprintf(server, sizeof(server), "%s%s", prefix, dns_client_get_server_ip(server_info));
+		snprintf(server_str, sizeof(server_str), "%s%s", prefix, dns_client_get_server_ip(server_info));
 	}
 
 	memset(&rr, 0, sizeof(rr));
-	safe_strncpy(rr.server, server, sizeof(rr.server));
+	safe_strncpy(rr.server, server_str, sizeof(rr.server));
 
 	if (rtype == DNS_QUERY_RESULT && inpacket != NULL && inpacket_len > 0) {
 		memset(&qr, 0, sizeof(qr));
@@ -792,7 +792,7 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 		tlog(TLOG_INFO, "trace-domain: cleared %d cache entries for %s", removed_count, domain);
 	}
 
-	/* Static rule summary, same source as dns_conf_resolve_domain_ex. */
+	/* Static rule summary, same source the old synchronous check path used. */
 	if (dns_conf_check_domain_rule(domain, &rule_result) == 0) {
 		safe_strncpy(chain->domain, rule_result.domain, DNS_MAX_CNAME_LEN);
 		safe_strncpy(chain->rule_name, rule_result.rule_name, DOMAIN_RULE_NAME_MAX_LEN);
@@ -802,6 +802,9 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 		chain->server_num = rule_result.server_num;
 		memcpy(chain->servers, rule_result.servers, sizeof(chain->servers));
 		chain->response_mode = rule_result.response_mode;
+		/* FIRST_PING_IP is the only response mode that applies a speed check
+		 * to the answer selection. */
+		chain->speed_check_enabled = (rule_result.response_mode == DNS_RESPONSE_MODE_FIRST_PING_IP);
 	} else {
 		safe_strncpy(chain->domain, domain, DNS_MAX_CNAME_LEN);
 		safe_strncpy(chain->rule_name, "PASS", DOMAIN_RULE_NAME_MAX_LEN);
@@ -981,6 +984,7 @@ copy_out:
 			}
 			chain->cache_hit = 1;
 			chain->cache_rcode = chain->final_rcode;
+			chain->cache_ttl = (int)chain->final_ttl;
 			chain->cache_speed = (int)chain->final_ping_ms * 10;
 			safe_strncpy(chain->cache_ips, chain->final_ips, sizeof(chain->cache_ips));
 			break;

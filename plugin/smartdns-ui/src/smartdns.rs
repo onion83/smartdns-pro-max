@@ -1087,8 +1087,9 @@ pub fn get_cached_domains() -> Vec<CachedDomainInfo> {
     domains
 }
 
-/// Manually declared FFI types for dns_conf_resolve_domain() domain_rule.h API.
-/// These mirror the C struct layouts exactly (must match dns_conf.h constants).
+/// Manually declared FFI types for dns_server_trace_domain() (dns_server.h) and
+/// the chain struct it fills (dns_conf.h).
+/// These mirror the C struct layouts exactly (must match the C constants).
 const DOMAIN_RULE_NAME_MAX_LEN: usize = 128;
 const DNS_MAX_CNAME_LEN: usize = 256;
 const DNS_MAX_IPLEN: usize = 64;

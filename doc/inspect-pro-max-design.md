@@ -81,7 +81,7 @@ SmartDNS 在查询引擎和性能上是成熟的作品，这篇文章只针对�
 - **插桩点**：规则 walk 汇总（match）、flags（SOA 返回 / ignore 丢弃 / no-cache 等修饰位）、address 短路应答、cname 改写、speed-check 模式、response-mode、TTL 规则、ipset/nftset 响应后入集、hosts 文件应答、缓存应答、最终答复（done）。`route`（nameserver）与 speed-check / response-mode 只在 cache miss、确定要发上游查询时记录，终止型应答的 trace 里不会出现它们。
 - **入口**：
   - C API：`dns_server_trace_domain(domain, qtype, chain, clear_cache, query_all_servers)`（服务器运行中调用，内部经查询管线注入真实请求，结果写入 chain）；
-  - CLI：`smartdns -c <conf> --check-domain-rule <domain> [--check-record-type AAAA] [--clear-cache] [--query-all-servers]`（不绑定监听端口，可与运行中的实例并存）；
+  - CLI：`smartdns -c <conf> --check-domain-rule <domain> [--check-record-type AAAA] [--clear-cache] [--query-all-servers]`（不绑定监听端口，可与运行中的实例并存）。`RESULT:` 段（规则、服务器组、逐服务器应答、最终结果）与 `TRACE:` 段出自同一次真实查询，和 WebUI 共用 `dns_server_trace_domain()`，因此支持 UDP / TCP / TLS / HTTPS / QUIC / HTTP3 全部上游类型，行为不会与运行时或 WebUI 分叉；异步管线不回报每台上游的往返时间，所以逐服务器结果不带 ms。
   - WebUI API：`GET /api/config/check-domain-rule?domain=<domain>&qtype=A&clear_cache=1&query_all_servers=1` 返回 `trace_events` 数组；`trace` 参数仅为兼容旧前端保留，已无作用。
 - **验证**（本地，TCP 模拟上游）：address 短路、#4 SOA、ignore 丢弃、nameserver 分组路由、cname 改写全链、speed-check none、rr-ttl、ipset 入集均输出预期动作链；普通守护进程查询路径回归正常。
 - **后续**：前端已改为按 `role`/`parent` 渲染 DAG；HTTPS/SRV/TXT 已补齐 `[answer]` 事件。把规则正式编译成执行表的二期设计见 [SmartDNS NexT 二期计划](smartdns-next-design.md)。

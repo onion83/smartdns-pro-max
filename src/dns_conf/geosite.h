@@ -145,10 +145,15 @@ int geosite_check_and_download(void);
  * Returns 0 on success, -1 if the dat is not found. */
 int geosite_dat_mark_updated(const char *name);
 
-/* Synchronously download all URL-based geosite-dat files.
- * Blocks until all downloads complete and rules are reloaded.
- * Used by --check-domain-rule to ensure latest data before checking. */
+/* Synchronously download URL-based geosite-dat files that have no cached copy.
+ * Sources whose target file already exists are used as-is (no network access);
+ * rules are reloaded afterwards. Blocks while a real download runs.
+ * Used by --check-domain-rule. */
 int geosite_download_url_files_sync(void);
+
+/* Print one progress line per source to stdout during the synchronous
+ * download, so a slow fetch is distinguishable from a hang. Off by default. */
+void geosite_sync_set_progress(int enable);
 
 /* Same as geosite_download_url_files_sync() but clears all ETags first
  * to force full re-download (bypasses 304 Not Modified). */

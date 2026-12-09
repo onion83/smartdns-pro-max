@@ -1237,8 +1237,12 @@ static int _smartdns_check_domain_rule(const char *domain, int clear_cache, int 
 	tlog_level saved_level = tlog_getlevel();
 	tlog_setlevel(TLOG_ERROR);
 
-	/* Ensure URL-based geosite files are downloaded before checking */
+	/* Ensure URL-based geosite files are downloaded before checking. Cached
+	 * sources are used as-is, so only a first run (or a new source) touches
+	 * the network; progress is printed then so it does not look like a hang. */
+	geosite_sync_set_progress(1);
 	geosite_download_url_files_sync();
+	geosite_sync_set_progress(0);
 
 	tlog_setlevel(saved_level);
 

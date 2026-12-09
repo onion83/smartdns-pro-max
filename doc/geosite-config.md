@@ -93,6 +93,25 @@ URL 源的本地缓存文件自动存放在 data-dir 下，命名格式为 `{域
 - `https://example.com/path/gfw.list` → `{data-dir}/example.com-gfw.list`
 - `https://raw.githubusercontent.com/xxx/domains` → `{data-dir}/raw.githubusercontent.com-domains`
 
+### 与 `--check-domain-rule` 的关系
+
+`smartdns --check-domain-rule` 在匹配规则前会同步准备 URL 源，但只下载**本地还没有缓存文件**的源；
+已有缓存的源直接使用，不再发起网络请求（避免每次检查都等一次 HTTP）。需要强制刷新时用 WebUI
+的「下载」按钮，或调用内部的 `geosite_download_url_files_sync_force()`，它会忽略缓存重新下载。
+
+缓存命中时检查命令打印：
+
+```
+  cn-services: cached, skip download (/var/lib/smartdns/example.com-cn.list)
+```
+
+真正发生下载时会逐源打印进度，避免长时间无输出被误认为卡死：
+
+```
+  cn-services: downloading https://example.com/cn.list ...
+  cn-services: downloaded
+```
+
 ### 域名列表格式
 
 每行一个域名，支持以下格式：

@@ -1442,7 +1442,30 @@ static int _geosite_dat_update(struct geosite_dat *dat)
  *   - _geosite_dat_update()        for local file change detection (mtime/hash) */
 static int _geosite_reload_rules_internal(int skip_mtime_check);
 
-int geosite_download_url_files_sync(void)
+/* Progress lines for the synchronous path are opt-in: the caller (the
+ * --check-domain-rule CLI) enables them so a slow download is visible instead
+ * of looking like a hang, while the daemon and plugin paths stay silent. */
+static int _geosite_sync_progress = 0;
+
+void geosite_sync_set_progress(int enable)
+{
+	_geosite_sync_progress = enable;
+}
+
+static void _geosite_sync_print(const char *fmt, ...)
+{
+	va_list ap;
+
+	if (!_geosite_sync_progress) {
+		return;
+	}
+	va_start(ap, fmt);
+	vprintf(fmt, ap);
+	va_end(ap);
+	fflush(stdout);
+}
+
+static int _geosite_download_url_files_sync(int force)
 {
 	struct geosite_dat *dat = NULL;
 	unsigned long i = 0;
@@ -1450,7 +1473,17 @@ int geosite_download_url_files_sync(void)
 	hash_for_each(geosite_dat_table.dats, i, dat, node)
 	{
 		if (dat->is_url) {
+			/* A cached copy is what the rule match would load anyway, so do
+			 * not go to the network when one exists. Otherwise an
+			 * unreachable source costs http-timeout * (retry + 1) seconds
+			 * (300s x 3 by default) before anything else happens. */
+			if (!force && access(dat->file, F_OK) == 0) {
+				_geosite_sync_print("  %s: cached, skip download (%s)\n", dat->name, dat->file);
+				continue;
+			}
+
 			/* URL source: download + normalize */
+			_geosite_sync_print("  %s: downloading %s ...\n", dat->name, dat->url);
 			tlog(TLOG_INFO, "geosite: sync downloading %s from %s...", dat->name, dat->url);
 			char new_etag[128] = {0};
 			int dl_ret = _geosite_download_one_url(dat, new_etag);
@@ -1461,12 +1494,14 @@ int geosite_download_url_files_sync(void)
 				if (new_etag[0]) {
 					safe_strncpy(dat->etag, new_etag, sizeof(dat->etag));
 				}
+				_geosite_sync_print("  %s: not modified\n", dat->name);
 				continue;
 			}
 
 			if (dl_ret != 0) {
 				tlog(TLOG_ERROR, "geosite-dat %s: sync download failed after %d retries", dat->name,
 					 geosite_updater.http_retry + 1);
+				_geosite_sync_print("  %s: download failed\n", dat->name);
 				continue;
 			}
 
@@ -1478,6 +1513,7 @@ int geosite_download_url_files_sync(void)
 			dat->need_update = 1;
 			dat->last_update = time(NULL);
 
+			_geosite_sync_print("  %s: downloaded\n", dat->name);
 			tlog(TLOG_INFO, "geosite-dat %s: sync download complete, file updated", dat->name);
 		} else {
 			/* Local file: check for changes using configured diff-algo (mtime/crc32/md5) */
@@ -1492,8 +1528,14 @@ int geosite_download_url_files_sync(void)
 	return _geosite_reload_rules_internal(1);
 }
 
-/* Same as geosite_download_url_files_sync() but clears all ETags first
- * to force full re-download (bypasses 304 Not Modified). */
+/* Download URL sources that have no cached file yet; cached sources are used
+ * as-is, no network access. */
+int geosite_download_url_files_sync(void)
+{
+	return _geosite_download_url_files_sync(0);
+}
+
+/* Force a full re-download of every URL source, cached or not. */
 int geosite_download_url_files_sync_force(void)
 {
 	struct geosite_dat *dat = NULL;
@@ -1507,7 +1549,7 @@ int geosite_download_url_files_sync_force(void)
 		}
 	}
 
-	return geosite_download_url_files_sync();
+	return _geosite_download_url_files_sync(1);
 }
 
 /* Synchronously download a single URL-based geosite-dat file by name.

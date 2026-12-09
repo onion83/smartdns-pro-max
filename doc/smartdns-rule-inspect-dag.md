@@ -1,8 +1,8 @@
 # SmartDNS Rule Inspect DAG
 
-> 状态：草案 v1（2026-12-09），仅代码分析与模型设计，**未修改代码**。
+> 状态：v2（2026-12-09）。§1-§8 是最初的代码分析与模型设计；§9 起记录已落地的实现与回归结果。
 > 范围：`feature/geosite` 分支上的 Inspect Pro Max（`rule_trace` + `check-domain-rule` + WebUI DAG）。
-> 目标：先确认 16 个 action 的语义、执行时机与依赖关系，再据此修正 DAG 的渲染与生产端事件。
+> 目标：确认 16 个 action 的语义、执行时机与依赖关系，并据此实现 DAG 的渲染与生产端事件。
 
 ---
 
@@ -19,7 +19,8 @@ RESPONSE_MODE CNAME         TTL         TXT
 排除的两个槽位：
 
 - `DOMAIN_RULE_FLAGS`：24 位行为掩码，不是单一动作。trace 在 match 汇总里把它展开成
-  `soa` / `ignore` / `ipset-ignore` / `nftset-ignore` / `cname-ignore` / `nameserver-ignore` /
+  `address`（`#`/`#4`/`#6`） / `https-record`（`#`） / `ignore` / `ipset-ignore` /
+  `nftset-ignore` / `cname-ignore` / `nameserver-ignore` /
   `--no-cache` / `--enable-cache` / `--no-serve-expired` / `--no-ip-alias` /
   `--dualstack-ip-selection` / `--no-ignore-ip` / `smartdns-domain` 等伪 action
   （`src/dns_server/rule_trace.c:60-88`）。这些伪 action 会改变 DAG 走向，必须纳入依赖分析。
@@ -29,7 +30,9 @@ RESPONSE_MODE CNAME         TTL         TXT
 
 - `address /d/#`、`#4`、`#6` **不是** ADDRESS 槽位，而是 FLAGS 位
   （`src/dns_conf/address.c:62-81`）：`#`=所有类型返回 SOA，`#4`=仅 A 请求返回 SOA，
-  `#6`=仅 AAAA 请求返回 SOA。它们的 trace 表现是 `soa` 伪 action。
+  `#6`=仅 AAAA 请求返回 SOA。trace 的 action 沿用配置指令名 `address`，
+  detail 为配置值（`'#'`/`'#4'`/`'#6'`，或 `no A (IPv6-only)` 这类单族说明）；
+  `https-record /d/#` 的 action 为 `https-record`。
 - `ipset /d/name`、`nftset /d/#4:...` 中的裸名表示**双栈**，`#4:`/`#6:` 表示按地址族过滤
   （`src/dns_conf/ipset.c:102,177`，`src/dns_conf/nftset.c:107,208`）。
 
@@ -47,16 +50,16 @@ RESPONSE_MODE CNAME         TTL         TXT
 | 4. 装载组配置、mdns 预处理 | `dns_server.c:366-373` | 无 | 否 |
 | 5. CNAME 预改写 | `dns_server.c:375-377` | `[query] cname rewrite to ...` | 否 |
 | 6. 特殊 qtype 本地记录 | `request.c:1104-1147` | `[answer] srv/txt` | **是** |
-| 7. FLAGS：ignore / SOA | `rules.c:510-659` | `[action] ignore/soa/--no-*` | **是**（soa） |
+| 7. FLAGS：ignore / SOA | `rules.c:510-669` | `[action] ignore/--no-*`、`[query] address/https-record` | **是**（SOA） |
 | 8. 静态地址 | `address.c:71-163` | `[query] address answer: ...` | **是** |
 | 9. HTTPS/SVCB 本地记录 | `request.c:965-1037` | `[answer] https` | **是** |
 | 10. hosts | `dns_server.c:407-410` | `[query] hosts` | **是** |
-| 11. qtype 相关 SOA | `dns_server.c:413-415` | `[action] soa` | **是** |
+| 11. qtype 相关 SOA | `dns_server.c:413-415` | `[query] address`（单族地址规则） | **是** |
 | 12. speed-check / response-mode | `rules.c:661-733` | `[query] speed-check` / `response-mode` | 否 |
 | 13. PTR、cache | `dns_server.c:424-435` | `[query] cache` | **是**（cache） |
 | 14. 主 CNAME 改写 | `dns_server.c:442-444` | `[query] cname` | 否（fork 子请求） |
 | 15. 上游并发查询 | `dns_server.c:447+` | `[query] server ...` 每台一条 | 汇入 answer |
-| 16. 后置处理 | `context.c:595+`、`ipset_nftset.c` | `[post] ipset/nftset` | 否 |
+| 16. 后置处理 | `context.c:595+`、`ipset_nftset.c` | `[post] ipset/nftset`（含未命中的按族 skipped） | 否 |
 | 17. 最终答复 | `dns_server.c:740-750` | `[done] answer` | 终止 |
 
 关键事实：
@@ -306,7 +309,7 @@ terminate  : 只由 role=terminal 事件置 1
 | TXT | `match → txt → answer`（qtype=TXT） | 其他 qtype 出现 |
 | CNAME | `cname → (按目标域名重 walk) → ... → answer` | 被 address/SOA 短路后出现；目标域名规则未体现 |
 | TTL | `answer → ttl`（变换边） | 无应答时出现；本地应答却缺失（当前缺陷） |
-| soa (#/#4/#6) | `match → soa → answer(SOA)` | route、server、ipset/nftset |
+| address (#/#4/#6) | `match → address → answer(SOA)` | route、server、ipset/nftset |
 
 ---
 
@@ -341,7 +344,7 @@ terminate  : 只由 role=terminal 事件置 1
 | CNAME | `cname /r-cname.test/target` | match → cname → 子图 → answer |
 | TTL | `domain-rules /www.bing.com/ -rr-ttl 123` | ... → answer → ttl |
 | TXT | `txt-record /r-txt.test/hello-smartdns` | match → txt → answer |
-| SOA #/#4/#6 | `address /r-soa.test/#4` | match → soa → answer(SOA) |
+| SOA #/#4/#6 | `address /r-soa.test/#4` | match → address → answer(SOA) |
 | fallback | `server 223.5.5.5 -fallback`（主服务器正常） | 主服务器 answer；fallback 不出现节点 |
 
 ---
@@ -357,7 +360,7 @@ terminate  : 只由 role=terminal 事件置 1
 - cache 终止事件改为在回复前记录，修复 cache 命中时 answer 先于 cache 的问题。
 - SRV/TXT/HTTPS 本地应答的 terminate 统一为 1。
 
-运行时回归（16 类规则矩阵，见 §8）全部符合期望：本地应答无 route/server；cache 命中为 match → cache → answer；fallback 未查询时无节点；`www.qq.com` 为 answer → 6 个 post；`r-cname.test` 出现目标域名规则的新 match 汇总。
+运行时回归（16 类规则矩阵，见 §8）全部符合期望：本地应答无 route/server；cache 命中为 match → cache → answer；fallback 未查询时无节点；`www.qq.com` 为 answer → 3 个 post；`r-cname.test` 出现目标域名规则的新 match 汇总。
 
 仍存在的已知限制（本次未改）：
 
@@ -381,3 +384,35 @@ CLI 事件列表、WebUI 执行事件和 DAG 节点同步精简：该用例从 6
   子请求的目标域名仍单独产生一条；`r-cname.test` 从 3 条 match 降为 2 条。
 - 不再合并的重复项：`server`（每次实际上游查询/重试都保留）、`answer`（不同来源/子请求）、
   各 `ignore` flag（语义不同）；它们都带有独立信息，合并会丢失诊断价值。
+
+### 9.3 action 命名与节点取值（2026-12-09 补充）
+
+- SOA 分支的 action 从 `soa` 改为产生它的配置指令：`address`（`#`/`#4`/`#6`）或
+  `https-record`（`https-record /d/#`）。match 汇总同步：FLAGS 的 SOA 位展开为
+  `address` / `https-record`，不再出现 `soa` 伪 action。
+- 节点第二行（detail）统一承载"实际取值/结果"，CLI 与 WebUI 使用同一字段：
+  - `address` → `1.2.3.4` / `2001:db8::1` / `'#4'` / `no A (IPv6-only)` / `no AAAA (IPv4-only)`
+  - `speed-check` → `mode: none (skipped)`；`response-mode` → `mode=fastest-response`
+  - `https` / `srv` / `txt` → 记录内容（`target=...`、`host:port prio=...`、TXT 文本）
+  - `cache` / `hosts` → `answered from cache` / `answered from hosts file`
+  - 上述 `answer: ` 前缀在渲染层剥离，事件列表保留原文。
+- 单族地址规则导致的反向 qtype（如只配 AAAA 时的 A 查询）仍返回 SOA，
+  但 detail 明确写成 `no A (IPv6-only)`，而不是伪造的 `address '#'`。
+- CLI 终端图：节点第二行上限 48 字符（`_tg_textw`），画布宽度 116；
+  超出时按最宽泳道收缩并裁剪文字，不再把整块节点挤出画布。
+
+### 9.4 按地址族配置的 set 未命中也要可见（2026-12-09 补充）
+
+`ipset /d/#4:set-v4`、`nftset /d/#6:inet6#filter#nft-v6` 只在对应地址族有应答 IP 时才入集。
+此前 DAG 只显示真正入集的 post 节点，用户会以为少画了规则。现在
+`_dns_server_setup_ipset_nftset_packet()` 在地址族未命中时为每个按族配置补一条 post 事件：
+
+```
+ipset-ipv4   set-v4 skipped: no A address
+ipset-ipv6   set-v6 skipped: no AAAA address
+nftset-ip      inet6 filter nft-v6 skipped: no AAAA address
+nftset-ip6     inet6 filter nft-v6 skipped: no AAAA address
+```
+
+`www.baidu.com` 因此从 2 个 post 节点变为 4 个（ttl + 入集 + 另一族 skipped ×2），
+A/AAAA 两个方向对称。双栈集合（裸名 ipset/nftset）不产生 skipped 节点。

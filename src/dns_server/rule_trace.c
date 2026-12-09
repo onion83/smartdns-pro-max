@@ -62,9 +62,9 @@ static const struct {
 	uint32_t bit;
 	const char *name;
 } _rule_trace_flag_actions[] = {
-	{DOMAIN_FLAG_ADDR_SOA, "soa"},
-	{DOMAIN_FLAG_ADDR_IPV4_SOA, "soa"},
-	{DOMAIN_FLAG_ADDR_IPV6_SOA, "soa"},
+	{DOMAIN_FLAG_ADDR_SOA, "address"},
+	{DOMAIN_FLAG_ADDR_IPV4_SOA, "address"},
+	{DOMAIN_FLAG_ADDR_IPV6_SOA, "address"},
 	{DOMAIN_FLAG_ADDR_IGN, "ignore"},
 	{DOMAIN_FLAG_ADDR_IPV4_IGN, "ignore"},
 	{DOMAIN_FLAG_ADDR_IPV6_IGN, "ignore"},
@@ -83,7 +83,7 @@ static const struct {
 	{DOMAIN_FLAG_NO_IPALIAS, "--no-ip-alias"},
 	{DOMAIN_FLAG_GROUP_IGNORE, "group-ignore"},
 	{DOMAIN_FLAG_ENABLE_CACHE, "--enable-cache"},
-	{DOMAIN_FLAG_ADDR_HTTPS_SOA, "soa"},
+	{DOMAIN_FLAG_ADDR_HTTPS_SOA, "https-record"},
 	{DOMAIN_FLAG_ADDR_HTTPS_IGN, "ignore"},
 	{DOMAIN_FLAG_NO_IGNORE_IP, "--no-ignore-ip"},
 };
@@ -148,9 +148,9 @@ static int _rule_trace_event_role(const char *stage, const char *action)
 		return RULE_TRACE_ROLE_ANSWER;
 	}
 
-	if (strcmp(action, "soa") == 0 || strcmp(action, "address") == 0 || strcmp(action, "hosts") == 0 ||
-		strcmp(action, "cache") == 0 || strcmp(action, "https") == 0 || strcmp(action, "srv") == 0 ||
-		strcmp(action, "txt") == 0) {
+	if (strcmp(action, "soa") == 0 || strcmp(action, "address") == 0 || strcmp(action, "https-record") == 0 ||
+		strcmp(action, "hosts") == 0 || strcmp(action, "cache") == 0 || strcmp(action, "https") == 0 ||
+		strcmp(action, "srv") == 0 || strcmp(action, "txt") == 0) {
 		return RULE_TRACE_ROLE_TERMINAL;
 	}
 
@@ -475,7 +475,10 @@ void rule_trace_match_summary(struct dns_request *request)
 				}
 
 				for (m = 0; m < k; m++) {
-					if (_rule_trace_flag_actions[m].name == _rule_trace_flag_actions[k].name &&
+					/* Names repeat across bits (the three address SOA bits
+					 * all name "address"); compare by value so the summary
+					 * does not depend on literal pooling. */
+					if (strcmp(_rule_trace_flag_actions[m].name, _rule_trace_flag_actions[k].name) == 0 &&
 						(bits & _rule_trace_flag_actions[m].bit) != 0) {
 						seen = 1;
 						break;

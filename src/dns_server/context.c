@@ -598,6 +598,8 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 	struct dns_nftset_rule *nftset_ip6 = NULL;
 	struct dns_rule_flags *rule_flags = NULL;
 	int check_no_speed_rule = 0;
+	int added_v4 = 0;
+	int added_v6 = 0;
 
 	if (_dns_server_has_bind_flag(request, BIND_FLAG_NO_RULE_IPSET) == 0) {
 		return 0;
@@ -720,6 +722,9 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 				dns_get_A(rrs, name, DNS_MAX_CNAME_LEN, &ttl, addr);
 
 				rule = ipset_rule_v4 ? ipset_rule_v4 : ipset_rule;
+				if (rule != NULL || nftset_ip != NULL) {
+					added_v4 = 1;
+				}
 				_dns_server_add_ipset_nftset(request, rule, nftset_ip, addr, DNS_RR_A_LEN, ipset_timeout_value,
 											 nftset_timeout_value);
 			} break;
@@ -732,6 +737,9 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 				dns_get_AAAA(rrs, name, DNS_MAX_CNAME_LEN, &ttl, addr);
 
 				rule = ipset_rule_v6 ? ipset_rule_v6 : ipset_rule;
+				if (rule != NULL || nftset_ip6 != NULL) {
+					added_v6 = 1;
+				}
 				_dns_server_add_ipset_nftset(request, rule, nftset_ip6, addr, DNS_RR_AAAA_LEN, ipset_timeout_value,
 											 nftset_timeout_value);
 			} break;
@@ -754,6 +762,9 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 						for (int k = 0; k < p->len / 4; k++) {
 							addr = p->value + k * 4;
 							rule = ipset_rule_v4 ? ipset_rule_v4 : ipset_rule;
+							if (rule != NULL || nftset_ip != NULL) {
+								added_v4 = 1;
+							}
 							_dns_server_add_ipset_nftset(request, rule, nftset_ip, addr, DNS_RR_A_LEN,
 														 ipset_timeout_value, nftset_timeout_value);
 						}
@@ -763,6 +774,9 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 						for (int k = 0; k < p->len / 16; k++) {
 							addr = p->value + k * 16;
 							rule = ipset_rule_v6 ? ipset_rule_v6 : ipset_rule;
+							if (rule != NULL || nftset_ip6 != NULL) {
+								added_v6 = 1;
+							}
 							_dns_server_add_ipset_nftset(request, rule, nftset_ip6, addr, DNS_RR_AAAA_LEN,
 														 ipset_timeout_value, nftset_timeout_value);
 						}
@@ -774,6 +788,34 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 			} break;
 			default:
 				break;
+			}
+		}
+	}
+
+	if (request->trace) {
+		/* Show configured family rules that did not see an address of their
+		 * family as skipped post nodes, so the graph accounts for every
+		 * configured action instead of showing only the applied ones. */
+		if (ipset_rule_v4 != NULL && added_v4 == 0) {
+			for (const struct dns_ipset_rule *cur = ipset_rule_v4; cur != NULL; cur = cur->next) {
+				rule_trace_add(request, "post", "ipset-ipv4", 0, "%s skipped: no A address", cur->ipsetname);
+			}
+		}
+		if (ipset_rule_v6 != NULL && added_v6 == 0) {
+			for (const struct dns_ipset_rule *cur = ipset_rule_v6; cur != NULL; cur = cur->next) {
+				rule_trace_add(request, "post", "ipset-ipv6", 0, "%s skipped: no AAAA address", cur->ipsetname);
+			}
+		}
+		if (nftset_ip != NULL && added_v4 == 0) {
+			for (const struct dns_nftset_rule *cur = nftset_ip; cur != NULL; cur = cur->next) {
+				rule_trace_add(request, "post", "nftset-ip", 0, "%s %s %s skipped: no A address", cur->familyname,
+							   cur->nfttablename, cur->nftsetname);
+			}
+		}
+		if (nftset_ip6 != NULL && added_v6 == 0) {
+			for (const struct dns_nftset_rule *cur = nftset_ip6; cur != NULL; cur = cur->next) {
+				rule_trace_add(request, "post", "nftset-ip6", 0, "%s %s %s skipped: no AAAA address", cur->familyname,
+							   cur->nfttablename, cur->nftsetname);
 			}
 		}
 	}

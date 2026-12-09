@@ -1296,7 +1296,7 @@ enum trace_gnode_kind {
 
 struct trace_gnode {
 	char l1[48];
-	char l2[48];
+	char l2[64];
 	int kind;
 	int parent; /* node index, -1 for root */
 	int join;   /* upstream only: node index of the answer it joins into */
@@ -1392,9 +1392,12 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 				_trace_token(event->detail, "rewrite to ", token, sizeof(token));
 				_trace_graph_add(g, TG_MAIN, parent, "cname", token);
 			} else {
-				const char *l2 = "";
-				if (strcmp(event->action, "cache") == 0 || strcmp(event->action, "hosts") == 0) {
-					l2 = event->detail;
+				/* Every other main-path action carries its effective value in
+				 * the detail (address/srv/txt/https answers, speed-check and
+				 * response-mode modes, flag effects); show it under the node. */
+				const char *l2 = event->detail;
+				if (strncmp(l2, "answer: ", 8) == 0) {
+					l2 += 8;
 				}
 				_trace_graph_add(g, TG_MAIN, parent, event->action, l2);
 			}
@@ -1473,7 +1476,7 @@ static void _tg_textn(int y, int x, const char *text, int maxlen)
 static int _tg_textw(const char *text)
 {
 	int len = 0;
-	while (text[len] != '\0' && len < 30) {
+	while (text[len] != '\0' && len < 48) {
 		len++;
 	}
 	return len;
@@ -1562,7 +1565,23 @@ static void _smartdns_print_trace_graph_term(const struct trace_graph *g)
 	}
 	width = lane_x[3] + lane_w[3];
 	if (width > TG_MAX_W) {
-		width = TG_MAX_W;
+		/* Never push boxes off the canvas: trim the widest lane by the
+		 * overflow and re-lay the axes; box text is clipped to the box. */
+		int excess = width - TG_MAX_W;
+		int widest = 0;
+		for (i = 1; i < 4; i++) {
+			if (lane_w[i] > lane_w[widest]) {
+				widest = i;
+			}
+		}
+		lane_w[widest] = lane_w[widest] > excess + 12 ? lane_w[widest] - excess : 12;
+		for (i = 1; i < 4; i++) {
+			lane_x[i] = lane_x[i - 1] + (lane_w[i - 1] > 0 ? lane_w[i - 1] + TG_LANE_GAP : 0);
+		}
+		width = lane_x[3] + lane_w[3];
+		if (width > TG_MAX_W) {
+			width = TG_MAX_W;
+		}
 	}
 	{
 		int y = 0;
@@ -1578,6 +1597,9 @@ static void _smartdns_print_trace_graph_term(const struct trace_graph *g)
 	for (i = 0; i < g->num; i++) {
 		/* center each box on its lane axis so vertical edges land
 		 * exactly on box centers up and down the lane */
+		if (bw[i] > lane_w[lane[i]]) {
+			bw[i] = lane_w[lane[i]];
+		}
 		bx[i] = lane_x[lane[i]] + (lane_w[lane[i]] - bw[i]) / 2;
 		by[i] = band_y[band[i]];
 	}

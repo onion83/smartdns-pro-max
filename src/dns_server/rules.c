@@ -522,12 +522,12 @@ int _dns_server_pre_process_rule_flags(struct dns_request *request)
 
 	if (flags & DOMAIN_FLAG_NO_CACHE) {
 		request->no_cache = 1;
-		rule_trace_add(request, "action", "--no-cache", 0, "cache is bypassed for this request");
+		rule_trace_add(request, "action", "--no-cache", 0, "cache is bypassed");
 	}
 
 	if (flags & DOMAIN_FLAG_ENABLE_CACHE) {
 		request->no_cache = 0;
-		rule_trace_add(request, "action", "--enable-cache", 0, "cache is forced on for this request");
+		rule_trace_add(request, "action", "--enable-cache", 0, "cache is forced on");
 	}
 
 	if (flags & DOMAIN_FLAG_NO_IPALIAS) {
@@ -537,7 +537,7 @@ int _dns_server_pre_process_rule_flags(struct dns_request *request)
 
 	if (flags & DOMAIN_FLAG_ADDR_IGN) {
 		/* ignore this domain */
-		rule_trace_add(request, "action", "ignore", 0, "address '-': skip address/SOA rules (all qtypes), query proceeds");
+		rule_trace_add(request, "action", "ignore", 0, "address '-': skip rules (all)");
 		goto skip_soa_out;
 	}
 
@@ -546,7 +546,7 @@ int _dns_server_pre_process_rule_flags(struct dns_request *request)
 	case DNS_T_A:
 		if (flags & DOMAIN_FLAG_ADDR_IPV4_IGN) {
 			/* ignore this domain for A request */
-			rule_trace_add(request, "action", "ignore", 0, "address '-4': skip address/SOA rules (A), query proceeds");
+			rule_trace_add(request, "action", "ignore", 0, "address '-4': skip rules (A)");
 			goto skip_soa_out;
 		}
 
@@ -571,7 +571,7 @@ int _dns_server_pre_process_rule_flags(struct dns_request *request)
 	case DNS_T_AAAA:
 		if (flags & DOMAIN_FLAG_ADDR_IPV6_IGN) {
 			/* ignore this domain for A request */
-			rule_trace_add(request, "action", "ignore", 0, "address '-6': skip address/SOA rules (AAAA), query proceeds");
+			rule_trace_add(request, "action", "ignore", 0, "address '-6': skip rules (AAAA)");
 			goto skip_soa_out;
 		}
 
@@ -600,7 +600,7 @@ int _dns_server_pre_process_rule_flags(struct dns_request *request)
 	case DNS_T_HTTPS:
 		if (flags & DOMAIN_FLAG_ADDR_HTTPS_IGN) {
 			/* ignore this domain for A request */
-			rule_trace_add(request, "action", "ignore", 0, "https-record '-': skip address/SOA rules (HTTPS), query proceeds");
+			rule_trace_add(request, "action", "ignore", 0, "https-record '-': skip rules");
 			goto skip_soa_out;
 		}
 
@@ -638,21 +638,30 @@ out:
 	return -1;
 
 soa:
-	/* return SOA; name the config value that produced it */
+	/* The event name is the config directive that fired (address/https-record)
+	 * and the detail carries the configured value that produced the SOA, so
+	 * the DAG node reads like the config line and shows the answer below. */
 	{
-		const char *soa_source = "address '#'";
+		const char *soa_value = "'#'";
+		const char *action = "address";
 
 		if ((flags & DOMAIN_FLAG_ADDR_SOA) == 0) {
 			if (request->qtype == DNS_T_A && (flags & DOMAIN_FLAG_ADDR_IPV4_SOA)) {
-				soa_source = "address '#4'";
+				soa_value = "'#4'";
 			} else if (request->qtype == DNS_T_AAAA && (flags & DOMAIN_FLAG_ADDR_IPV6_SOA)) {
-				soa_source = "address '#6'";
+				soa_value = "'#6'";
 			} else if (request->qtype == DNS_T_HTTPS && (flags & DOMAIN_FLAG_ADDR_HTTPS_SOA)) {
-				soa_source = "https-record '#'";
+				action = "https-record";
+			} else if (request->qtype == DNS_T_A && request->domain_rule.rules[DOMAIN_RULE_ADDRESS_IPV6] != NULL) {
+				/* Only an AAAA address is configured: an A query gets SOA. */
+				soa_value = "no A (IPv6-only)";
+			} else if (request->qtype == DNS_T_AAAA && request->domain_rule.rules[DOMAIN_RULE_ADDRESS_IPV4] != NULL) {
+				/* Only an A address is configured: an AAAA query gets SOA. */
+				soa_value = "no AAAA (IPv4-only)";
 			}
 		}
 
-		rule_trace_add(request, "action", "soa", 1, "%s: return SOA, rcode=%d", soa_source, rcode);
+		rule_trace_add(request, "query", action, 1, "answer: %s", soa_value);
 	}
 	_dns_server_reply_SOA(rcode, request);
 	return 0;
@@ -722,7 +731,7 @@ void _dns_server_trace_query_modifiers(struct dns_request *request)
 			}
 		}
 		if (active == 0) {
-			snprintf(detail, sizeof(detail), "mode: none (speed check skipped)");
+			snprintf(detail, sizeof(detail), "mode: none (skipped)");
 		}
 		rule_trace_add(request, "query", "speed-check", 0, "%s", detail);
 	}

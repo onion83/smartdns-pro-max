@@ -37,6 +37,7 @@
 #include <getopt.h>
 #include <netdb.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -2331,6 +2332,107 @@ void dns_conf_parse_response(unsigned char *data, int data_len, int qtype, struc
 	}
 }
 
+/* One UDP probe of the static resolve pass. All probes of a pass run in
+ * parallel, so a dead server costs the pass one timeout instead of adding
+ * RESOLVE_DNS_TIMEOUT_MS per server. */
+struct _resolve_udp_job {
+	const char *domain;
+	const char *server;
+	int qtype;
+	int result_idx;
+	char ip[DNS_MAX_IPLEN];
+	int port;
+	int rlen;
+	unsigned int ping_ms;
+	unsigned char response[DNS_IN_PACKSIZE];
+};
+
+static void *_resolve_udp_job_run(void *arg)
+{
+	struct _resolve_udp_job *job = arg;
+
+	job->rlen = _resolve_udp_query(job->ip, job->port, job->domain, job->qtype, job->response,
+								   sizeof(job->response), &job->ping_ms);
+	return NULL;
+}
+
+/* Probe the UDP servers of one pass concurrently, then fill the results in
+ * server order so the response_mode selection keeps seeing the config order. */
+static void _resolve_udp_pass(const char *domain, int qtype, const int *server_list, int server_list_num,
+							  struct domain_rule_resolve_chain *chain, unsigned char **resp_data, int *resp_len)
+{
+	struct _resolve_udp_job *jobs = NULL;
+	pthread_t tids[DNS_MAX_CHECK_SERVERS];
+	int joinable[DNS_MAX_CHECK_SERVERS] = {0};
+	int job_num = 0;
+
+	if (server_list_num <= 0) {
+		return;
+	}
+
+	jobs = calloc((size_t)server_list_num, sizeof(*jobs));
+	if (jobs == NULL) {
+		return;
+	}
+
+	for (int j = 0; j < server_list_num && chain->query_result_num < DNS_MAX_CHECK_SERVERS; j++) {
+		int i = server_list[j];
+		struct _resolve_udp_job *job = &jobs[job_num];
+
+		job->server = chain->servers[i];
+		/* Only query UDP servers */
+		if (strncmp(job->server, "udp://", 6) != 0) {
+			continue;
+		}
+
+		job->domain = domain;
+		job->qtype = qtype;
+		job->port = 53;
+		job->ping_ms = 0;
+		job->rlen = -1;
+		job->result_idx = chain->query_result_num++;
+		_parse_server_addr(job->server, job->ip, sizeof(job->ip), &job->port);
+
+		joinable[job_num] = 1;
+		if (pthread_create(&tids[job_num], NULL, _resolve_udp_job_run, job) != 0) {
+			/* Thread creation failed: run this probe inline. */
+			joinable[job_num] = 0;
+			_resolve_udp_job_run(job);
+		}
+		job_num++;
+	}
+
+	for (int j = 0; j < job_num; j++) {
+		if (joinable[j]) {
+			pthread_join(tids[j], NULL);
+		}
+	}
+
+	for (int j = 0; j < job_num; j++) {
+		struct _resolve_udp_job *job = &jobs[j];
+		struct dns_server_query_result *qr = &chain->query_results[job->result_idx];
+
+		safe_strncpy(qr->server, job->server, sizeof(qr->server));
+		qr->ping_ms = job->ping_ms;
+		if (job->rlen > 0) {
+			dns_conf_parse_response(job->response, job->rlen, qtype, qr);
+			/* Keep the raw response packet so the winning result can be
+			 * inserted into the shared DNS cache afterwards. */
+			if (qr->rcode == 0 && resp_data[job->result_idx] == NULL) {
+				resp_data[job->result_idx] = malloc(job->rlen);
+				if (resp_data[job->result_idx] != NULL) {
+					memcpy(resp_data[job->result_idx], job->response, job->rlen);
+					resp_len[job->result_idx] = job->rlen;
+				}
+			}
+		} else {
+			qr->rcode = -1;
+		}
+	}
+
+	free(jobs);
+}
+
 /* Populate chain->query_results[] by querying UDP servers. When
  * query_all_servers is non-zero, all servers (including fallback) are
  * queried in one pass and the result is not written to the cache. */
@@ -2374,39 +2476,7 @@ static void _resolve_query_servers(const char *domain, struct domain_rule_resolv
 		int *server_list = (pass == 0) ? primary_server_idx : fallback_server_idx;
 		int server_list_num = (pass == 0) ? primary_server_num : fallback_server_num;
 
-		for (int j = 0; j < server_list_num && chain->query_result_num < DNS_MAX_CHECK_SERVERS; j++) {
-			int i = server_list[j];
-
-			/* Only query UDP servers */
-			if (strncmp(chain->servers[i], "udp://", 6) != 0) {
-				continue;
-			}
-
-			char ip[DNS_MAX_IPLEN];
-			int port = 53;
-			_parse_server_addr(chain->servers[i], ip, sizeof(ip), &port);
-
-			struct dns_server_query_result *qr = &chain->query_results[chain->query_result_num];
-			safe_strncpy(qr->server, chain->servers[i], sizeof(qr->server));
-
-			unsigned char response[DNS_IN_PACKSIZE];
-			int rlen = _resolve_udp_query(ip, port, domain, qtype, response, sizeof(response), &qr->ping_ms);
-			if (rlen > 0) {
-				dns_conf_parse_response(response, rlen, qtype, qr);
-				/* Keep the raw response packet so the winning result can be
-				 * inserted into the shared DNS cache afterwards. */
-				if (qr->rcode == 0 && resp_data[chain->query_result_num] == NULL) {
-					resp_data[chain->query_result_num] = malloc(rlen);
-					if (resp_data[chain->query_result_num] != NULL) {
-						memcpy(resp_data[chain->query_result_num], response, rlen);
-						resp_len[chain->query_result_num] = rlen;
-					}
-				}
-			} else {
-				qr->rcode = -1;
-			}
-			chain->query_result_num++;
-		}
+		_resolve_udp_pass(domain, qtype, server_list, server_list_num, chain, resp_data, resp_len);
 
 		/* Stop before the fallback pass if any primary server answered */
 		if (pass == 0) {

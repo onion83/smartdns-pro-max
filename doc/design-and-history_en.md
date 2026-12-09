@@ -107,11 +107,26 @@ Organized by timeline (see git log for the full history; only major milestones a
 | `824cfca` | Switched to bindgen-cli for the musl target; fixed `http_server_stream` compile error |
 | `5c6a19b` / `bc5685e` | README rewritten with the SmartDNS Pro Max fork positioning and cross-repo links |
 
-Change scale (relative to upstream `origin/master`):
+Change scale (relative to upstream `origin/master`, as of 2026-11):
 
 - C core: 23 files in `src/`, roughly **+4000 lines** (geosite.c alone ~2400 lines)
 - Rust plugin: 5 files in `plugin/smartdns-ui/`, roughly **+1500 lines** (file_ops.rs ~675 lines)
 - Total: 32 files changed, **+5662 / -58**
+
+### December 2026 — Rule-inspect DAG and a unified query pipeline
+
+| Commit | Content |
+|--------|---------|
+| `f1ad32b` / `d979b41` | Trace events gained `role` / `parent` / `state`, so the core emits the DAG directly instead of the renderer inferring it from a linear order |
+| `878c487` / `9c52a83` / `70beaad` / `3f39740` | DAG rendering fixes: merge ipset/nftset per set, dedupe match summaries, name SOA nodes after the config directive, show speed-check and response-mode values |
+| `29cd02b` / `d096149` | Keep late replies from concurrent upstreams in the fan-out; preserve full node labels in DOT output |
+| `5f73308` / `e71b04f` / `c85585c` | Merged `--trace-domain-rule` into `--check-domain-rule`; the check no longer binds listen sockets; full teardown before exit removes the exit SIGSEGV |
+| `4c90601` / `76d995d` / `f4d6483` / `46c9178` / `2f5f54a` | Restored per-server results, rdata for non-IP records, `clear_cache` / `query_all_servers` and cache-hit status on traced queries; disable dualstack selection for traced requests |
+| `a589f73` / `c211434` | Removed the static resolve path from the WebUI API; the CLI now runs through `dns_server_trace_domain()`, deleting 645 lines of hand-written probing and dropping per-server ms |
+| `2a5e547` | `--check-domain-rule` uses already-cached geosite sources without any network request |
+| `bd6f3d4` | Merged upstream `origin/master` |
+| `9851705` / `7a4aeb1` (webui) | Rule inspector draws the DAG from `role` / `parent`; fixes routing of parallel joins |
+| `d87c38d` / `f7dd051` / `cdfeb6b` / `342100e` | Docs: shared query pipeline, QUIC / H3 verification, main-timer analysis |
 
 ---
 
@@ -258,3 +273,46 @@ Pitfalls encountered during development, grouped by topic.
 - Conclusion: FFI and linking depend on the Linux toolchain; always build via Docker
   (builder-base → builder/release, two stages); macOS locally is used for frontend
   development only.
+
+---
+
+## 4. Main Timer and geosite Scheduling
+
+The geosite 5-second check does not use the cache timer wheel; it rides the query main loop.
+The split is:
+
+```
+┌──────────────── Timer-wheel thread (1 s tick) ────────────────┐
+│ DNS answer cached ──> queue tw_timer_list                     │
+│ expiry ──> dns_cache_expired() ──> delete / prefetch / re-arm │
+└───────────────────────────────────────────────────────────────┘
+        (DNS cache only, no overlap with geosite)
+
+epoll main loop (100 ms base tick)
+├─ every 10 ticks: per-second work (TCP idle, IPv6 ready, cache dump, stats)
+├─ sec % 5 == 0
+│   ├─ refresh hosts file
+│   └─ geosite_check_and_download()
+│       ├─ gate each source by its own interval
+│       ├─ local file: stat/hash -> changed -> reload on the main thread
+│       └─ URL source: pthread_create + detach background download
+│                        (blocking HTTP, ETag, retries)
+│                        │
+│                        └─ eventfd wakes the main loop -> reload there
+└─ when the request queue is empty, epoll_wait sleeps up to ~1 s
+```
+
+**Why geosite does not share the cache timer wheel**
+
+- Cache expiry is high-volume, has very short callbacks, and must never block; a dedicated
+  thread with 1-second resolution fits it well.
+- The geosite 5-second check is coarse-grained, and a reload after a local file change rewrites
+  the ART rule table and flushes the DNS cache, so it must run on the same thread as query
+  handling. It therefore stays on the main loop and only does cheap stat/hash checks there.
+- URL downloads are blocking I/O (curl timeouts up to hundreds of seconds, plus retries); running
+  them on the main loop would stall every DNS query. Each source gets its own detached thread,
+  which only downloads and then hands "ready to reload" back to the main thread via eventfd.
+  Timing stays with the main loop; download threads do not schedule anything.
+
+In one line: the wheel handles cache expiry, the main loop handles periodic checks, and
+geosite's separate threads exist only to keep blocking downloads off the DNS path.

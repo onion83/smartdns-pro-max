@@ -340,42 +340,4 @@ Saving a geosite file via the WebUI triggers an immediate reload:
 [2026-04-03 14:05:00,000][ INFO] ... geosite-dat tencent: file updated, reloading domain rules
 ```
 
----
-
-## Appendix: Main Timer and geosite Scheduling
-
-```
-┌──────────────── Timer-wheel thread (1 s tick) ────────────────┐
-│ DNS answer cached ──> queue tw_timer_list                     │
-│ expiry ──> dns_cache_expired() ──> delete / prefetch / re-arm │
-└───────────────────────────────────────────────────────────────┘
-        (DNS cache only, no overlap with geosite)
-
-epoll main loop (100 ms base tick)
-├─ every 10 ticks: per-second work (TCP idle, IPv6 ready, cache dump, stats)
-├─ sec % 5 == 0
-│   ├─ refresh hosts file
-│   └─ geosite_check_and_download()
-│       ├─ gate each source by its own interval
-│       ├─ local file: stat/hash -> changed -> reload on the main thread
-│       └─ URL source: pthread_create + detach background download
-│                        (blocking HTTP, ETag, retries)
-│                        │
-│                        └─ eventfd wakes the main loop -> reload there
-└─ when the request queue is empty, epoll_wait sleeps up to ~1 s
-```
-
-**Why geosite does not share the cache timer wheel**
-
-- Cache expiry is high-volume, has very short callbacks, and must never block; a dedicated
-  thread with 1-second resolution fits it well.
-- The geosite 5-second check is coarse-grained, and a reload after a local file change rewrites
-  the ART rule table and flushes the DNS cache, so it must run on the same thread as query
-  handling. It therefore stays on the main loop and only does cheap stat/hash checks there.
-- URL downloads are blocking I/O (curl timeouts up to hundreds of seconds, plus retries); running
-  them on the main loop would stall every DNS query. Each source gets its own detached thread,
-  which only downloads and then hands "ready to reload" back to the main thread via eventfd.
-  Timing stays with the main loop; download threads do not schedule anything.
-
-In one line: the wheel handles cache expiry, the main loop handles periodic checks, and
-geosite's separate threads exist only to keep blocking downloads off the DNS path.
+> The main timer and periodic scheduling are analysed in the [Design Intent and Development History](design-and-history_en.md).

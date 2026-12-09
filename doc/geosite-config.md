@@ -333,37 +333,4 @@ WebUI 保存 geosite 文件时立即触发 reload，输出：
 [2026-04-03 14:05:00,000][ INFO] ... geosite-dat tencent: file updated, reloading domain rules
 ```
 
----
-
-## 附：主定时器与 geosite 的定时调度
-
-```
-┌──────────────── 时间轮线程（1 秒一跳）────────────────┐
-│ DNS 查询写入缓存 ──> tw_timer_list 挂表               │
-│ 到期 ──> dns_cache_expired() ──> 删除 / 预取 / 重挂表 │
-└───────────────────────────────────────────────────────┘
-        （只服务 DNS 缓存，与 geosite 无交集）
-
-epoll 主循环（100 ms 基础节拍）
-├─ 每 10 拍：秒级维护（TCP 空闲、IPv6 就绪、缓存落盘、统计）
-├─ sec % 5 == 0
-│   ├─ hosts 更新
-│   └─ geosite_check_and_download()
-│       ├─ 按每个源的 interval 门控
-│       ├─ 本地文件：stat/hash 检测 → 有变化 → 主线程立即 reload
-│       └─ URL 源：pthread_create + detach 后台下载（阻塞 HTTP、ETag、重试）
-│                        │
-│                        └─ eventfd 唤醒主循环 → 主线程 reload
-└─ 请求队列为空时，epoll_wait 睡到约 1 秒
-```
-
-**为什么 geosite 不共用缓存的时间轮**
-
-- 缓存过期是"量大、回调极短、绝不阻塞"的定时，放独立线程最合适，1 秒分辨率也够用。
-- geosite 的 5 秒检查是粗粒度任务，而且本地文件变化后的 reload 要改 ART 规则表、清 DNS 缓存，
-  必须和查询处理在同一线程，所以它挂在主循环上，只做 stat/hash 这类轻量判断。
-- URL 下载是阻塞 I/O（curl 超时可达数百秒，还带重试），放主循环会卡住所有 DNS 查询，
-  因此每个源单独开一个 detached 线程；线程只负责下载，完成后用 eventfd 把"可以 reload 了"
-  交回主线程。定时仍归主循环，下载线程不承担定时职责。
-
-一句话：时间轮管缓存到期，主循环管周期性检查，geosite 的独立线程只用于避免阻塞下载。
+> 主定时器与周期调度的实现分析见[设计意图与开发历史](design-and-history.md)。

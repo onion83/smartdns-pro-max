@@ -94,11 +94,26 @@
 | `824cfca` | musl 目标改用 bindgen-cli，修复 `http_server_stream` 编译错误 |
 | `5c6a19b` / `bc5685e` | README 重写为 SmartDNS Pro Max fork 定位，跨仓库互链 |
 
-改动规模（相对上游 `origin/master`）：
+改动规模（相对上游 `origin/master`，截至 2026-11）：
 
 - C 核心：`src/` 23 个文件，约 **+4000 行**（geosite.c 单文件 ~2400 行）
 - Rust 插件：`plugin/smartdns-ui/` 5 个文件，约 **+1500 行**（file_ops.rs ~675 行）
 - 合计 32 个文件，**+5662 / -58**
+
+### 2026-12 — 规则检查 DAG 与查询管线统一
+
+| 提交 | 内容 |
+|------|------|
+| `f1ad32b` / `d979b41` | trace 事件增加 `role` / `parent` / `state`，核心直接给出 DAG；渲染层不再从线性顺序推断 |
+| `878c487` / `9c52a83` / `70beaad` / `3f39740` | DAG 呈现修正：ipset/nftset 按集合合并、match 摘要去重、SOA 节点按配置指令命名、补上 speed-check 与 response-mode 的取值 |
+| `29cd02b` / `d096149` | 并发上游晚到的应答保留在 fan-out 中；DOT 输出保留完整节点标签 |
+| `5f73308` / `e71b04f` / `c85585c` | `--trace-domain-rule` 并入 `--check-domain-rule`；检查不再绑定监听端口；退出前完整 teardown，消除退出时的 SIGSEGV |
+| `4c90601` / `76d995d` / `f4d6483` / `46c9178` / `2f5f54a` | 追踪查询恢复逐服务器结果、非 IP 记录 rdata、`clear_cache` / `query_all_servers` 与缓存命中状态；追踪请求禁用 dualstack 优选 |
+| `a589f73` / `c211434` | 删除 WebUI API 的静态解析路径；CLI 统一走 `dns_server_trace_domain()`，移除 645 行手写探测，逐服务器结果不带 ms |
+| `2a5e547` | `--check-domain-rule` 直接使用已缓存的 geosite 源，不再发起网络请求 |
+| `bd6f3d4` | 合并上游 `origin/master` |
+| `9851705` / `7a4aeb1` (webui) | 规则检查器按 `role` / `parent` 绘制 DAG；修正并列 join 的走线 |
+| `d87c38d` / `f7dd051` / `cdfeb6b` / `342100e` | 文档同步：共用查询管线、QUIC / H3 实测、主定时器分析 |
 
 ---
 
@@ -219,3 +234,40 @@
 
 - 结论：FFI 与链接依赖 Linux 工具链，统一走 Docker（builder-base → builder/release 二阶段），
   本地 macOS 仅用于前端开发。
+
+---
+
+## 4. 主定时器与 geosite 的定时调度
+
+geosite 的 5 秒检查不使用缓存的时间轮，而是挂在查询主循环上；两者分工如下。
+
+```
+┌──────────────── 时间轮线程（1 秒一跳）────────────────┐
+│ DNS 查询写入缓存 ──> tw_timer_list 挂表               │
+│ 到期 ──> dns_cache_expired() ──> 删除 / 预取 / 重挂表 │
+└───────────────────────────────────────────────────────┘
+        （只服务 DNS 缓存，与 geosite 无交集）
+
+epoll 主循环（100 ms 基础节拍）
+├─ 每 10 拍：秒级维护（TCP 空闲、IPv6 就绪、缓存落盘、统计）
+├─ sec % 5 == 0
+│   ├─ hosts 更新
+│   └─ geosite_check_and_download()
+│       ├─ 按每个源的 interval 门控
+│       ├─ 本地文件：stat/hash 检测 → 有变化 → 主线程立即 reload
+│       └─ URL 源：pthread_create + detach 后台下载（阻塞 HTTP、ETag、重试）
+│                        │
+│                        └─ eventfd 唤醒主循环 → 主线程 reload
+└─ 请求队列为空时，epoll_wait 睡到约 1 秒
+```
+
+**为什么 geosite 不共用缓存的时间轮**
+
+- 缓存过期是"量大、回调极短、绝不阻塞"的定时，放独立线程最合适，1 秒分辨率也够用。
+- geosite 的 5 秒检查是粗粒度任务，而且本地文件变化后的 reload 要改 ART 规则表、清 DNS 缓存，
+  必须和查询处理在同一线程，所以它挂在主循环上，只做 stat/hash 这类轻量判断。
+- URL 下载是阻塞 I/O（curl 超时可达数百秒，还带重试），放主循环会卡住所有 DNS 查询，
+  因此每个源单独开一个 detached 线程；线程只负责下载，完成后用 eventfd 把"可以 reload 了"
+  交回主线程。定时仍归主循环，下载线程不承担定时职责。
+
+一句话：时间轮管缓存到期，主循环管周期性检查，geosite 的独立线程只用于避免阻塞下载。

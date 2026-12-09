@@ -218,7 +218,14 @@ static void _rule_trace_add_event_ex(struct rule_trace *trace, const char *stage
 		}
 		break;
 	case RULE_TRACE_ROLE_SERVER:
+		/* A reply can arrive after the terminal answer was recorded
+		 * (query-all-servers keeps collecting results). It is still part
+		 * of the concurrent fan-out, so attach it to the node that
+		 * started the query, never to the answer it joins into. */
 		event->parent = trace->last_main;
+		if (event->parent >= 0 && trace->events[event->parent].role == RULE_TRACE_ROLE_ANSWER) {
+			event->parent = trace->events[event->parent].parent;
+		}
 		break;
 	case RULE_TRACE_ROLE_ANSWER:
 		event->parent = trace->last_main;

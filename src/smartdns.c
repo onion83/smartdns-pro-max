@@ -1327,6 +1327,7 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 	int event_node[RULE_TRACE_MAX_EVENTS];
 	int pending_up[TRACE_GRAPH_MAX_NODES];
 	int pending_num = 0;
+	int last_answer = -1;
 	int i = 0;
 
 	g->num = 0;
@@ -1379,6 +1380,7 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 			}
 			_trace_graph_add(g, TG_MAIN, parent, "answer", token[0] != '\0' ? token : "no ip");
 			node_idx = g->num - 1;
+			last_answer = node_idx;
 			while (pending_num > 0) {
 				pending_num--;
 				g->nodes[pending_up[pending_num]].join = node_idx;
@@ -1406,6 +1408,15 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 		}
 
 		event_node[i] = node_idx;
+	}
+
+	/* Replies that arrive after the answer was recorded (query-all-servers
+	 * keeps collecting results) still join that answer in the drawing. */
+	if (last_answer >= 0) {
+		while (pending_num > 0) {
+			pending_num--;
+			g->nodes[pending_up[pending_num]].join = last_answer;
+		}
 	}
 }
 

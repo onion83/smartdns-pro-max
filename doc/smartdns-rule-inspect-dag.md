@@ -417,3 +417,35 @@ nftset-ip6     inet6 filter nft-v6 skipped: no AAAA address
 
 `www.baidu.com` 因此从 2 个 post 节点变为 4 个（ttl + 入集 + 另一族 skipped ×2），
 A/AAAA 两个方向对称。双栈集合（裸名 ipset/nftset）不产生 skipped 节点。
+
+### 9.5 查询所有服务器时的并发 fan-out（2026-12-09 补充）
+
+`--query-all-servers` / `query_all_servers=1` 会在 `answer` 事件之后继续收集后到
+的上游应答。此前后到的 server 事件仍按 `last_main` 取父节点，而 `last_main` 已指向
+answer，图上就出现了 `answer → server` 的倒挂边（fallback 服务器像是由应答派生的）。
+
+修复分两处，都在核心侧，CLI 与 WebUI 只消费 `role/parent`：
+
+- `rule_trace.c`：`RULE_TRACE_ROLE_SERVER` 的 `parent` 若指向 `ANSWER` 角色，则上溯到
+  该 answer 的 `parent`，即"发起查询的那个节点"（`nameserver` / `speed-check-mode` 等）。
+- `smartdns.c` `_trace_graph_build()`：记录 `last_answer`，事件循环结束后把仍未
+  汇合的 pending upstream 全部 `join` 到该 answer。
+
+`www.baidu.com`（default 组 = 223.5.5.5 + fallback 1.2.3.4）现在的事件链为：
+
+```
+0 match        p=-1
+1 nameserver   p=0    group=default
+2 server       p=1    1.2.3.4:53 rcode=0
+3 answer       p=1    rcode=0 ips=...
+4 server       p=1    223.5.5.5:53 rcode=0    # 后到，上溯到 nameserver
+5 post ttl     p=3
+...
+```
+
+两台 server 与 answer 是同一节点的下游兄弟，post 仍挂在 answer 下。
+
+WebUI 的 `trace-graph.tsx` 同步调整布局：同一节点的多个 upstream 共享一个 band、
+各占一条 lane（横向并排），读起来是并发查询而不是串行链条；side（post）仍按顺序
+各占一行，排在 upstream 之后的 lane 上。CLI 终端图仍是上下堆叠的泳道，两条 server
+边都从同一父节点发出。

@@ -66,7 +66,10 @@ SmartDNS 在查询引擎和性能上是成熟的作品，这篇文章只针对�
 
 作者和社区如果有不同的看法，或者上游已有我没注意到的规划，欢迎指正。也希望这篇记录对其他在做 DNS 规则系统的人有一点参考价值。
 
-> **后续与扩展**：本文所说的 trace 已在一期落地，实测记录见下方实现附记；以 trace 得到的执行真相为起点、把规则正式编译成执行表的二期设计——解析 / 匹配 / 动作三引擎、全文正则与 geosite 的编译期展开——单独成文：[SmartDNS NexT 二期计划](smartdns-next-design.md)。
+> **后续与扩展**：本文所说的 trace 已在一期落地，实测记录见下方实现附记；动作链的语义、时序与依赖已整理成
+> [规则检查 DAG 模型](smartdns-rule-inspect-dag.md)。以 trace 得到的执行真相为起点、把规则正式编译成执行表的
+> 二期设计——解析 / 匹配 / 动作三引擎、全文正则与 geosite 的编译期展开——单独成文：
+> [SmartDNS NexT 二期计划](smartdns-next-design.md)。
 
 ---
 
@@ -74,14 +77,14 @@ SmartDNS 在查询引擎和性能上是成熟的作品，这篇文章只针对�
 
 设计讨论收敛的方案已落地为第一期实现：给请求打 trace、消费点在实际执行时叠加事件、检查器输出完整动作链。
 
-- **核心模块**：`src/dns_server/rule_trace.{h,c}`——引用计数的 trace 对象（trace ID + 有序事件缓冲，线程安全，相同事件去重，上限 48 条）；`dns_request` 新增 `trace` 字段，未标记请求在每个插桩点只有一次 NULL 判断；子请求（cname/dns64/dualstack）在创建时继承父请求的 trace。
-- **插桩点**：规则 walk 汇总（match）、分组路由（route）、flags（SOA 返回 / ignore 丢弃 / no-cache 等修饰位）、address 短路应答、cname 改写、speed-check 模式、response-mode、TTL 规则、ipset/nftset 响应后入集、hosts 文件应答、缓存应答、最终答复（done）。
+- **核心模块**：`src/dns_server/rule_trace.{h,c}`——引用计数的 trace 对象（trace ID + 有序事件缓冲，线程安全，相同事件去重，上限 48 条）；`dns_request` 新增 `trace` 字段，未标记请求在每个插桩点只有一次 NULL 判断；子请求（cname/dns64/dualstack）在创建时继承父请求的 trace。事件结构后续增加了 `role` / `parent` / `state`，由核心直接给出 DAG 结构，渲染层不再从线性顺序推断（见 [规则检查 DAG 模型](smartdns-rule-inspect-dag.md)）。
+- **插桩点**：规则 walk 汇总（match）、flags（SOA 返回 / ignore 丢弃 / no-cache 等修饰位）、address 短路应答、cname 改写、speed-check 模式、response-mode、TTL 规则、ipset/nftset 响应后入集、hosts 文件应答、缓存应答、最终答复（done）。`route`（nameserver）与 speed-check / response-mode 只在 cache miss、确定要发上游查询时记录，终止型应答的 trace 里不会出现它们。
 - **入口**：
-  - C API：`dns_server_trace_domain(domain, qtype, chain)`（服务器运行中调用，内部经 `dns_server_query` 注入真实查询，结果写入 chain 的 Phase 8 字段）；
-  - CLI：`smartdns -c <conf> --trace-domain-rule <domain> [--check-record-type AAAA]`（短暂启动服务器、打印动作链后退出）；
-  - WebUI API：`GET /api/config/check-domain-rule?domain=<domain>&trace=1` 返回 `trace_events` 数组。
+  - C API：`dns_server_trace_domain(domain, qtype, chain, clear_cache, query_all_servers)`（服务器运行中调用，内部经查询管线注入真实请求，结果写入 chain）；
+  - CLI：`smartdns -c <conf> --check-domain-rule <domain> [--check-record-type AAAA] [--clear-cache] [--query-all-servers]`（不绑定监听端口，可与运行中的实例并存）；
+  - WebUI API：`GET /api/config/check-domain-rule?domain=<domain>&qtype=A&clear_cache=1&query_all_servers=1` 返回 `trace_events` 数组；`trace` 参数仅为兼容旧前端保留，已无作用。
 - **验证**（本地，TCP 模拟上游）：address 短路、#4 SOA、ignore 丢弃、nameserver 分组路由、cname 改写全链、speed-check none、rr-ttl、ipset 入集均输出预期动作链；普通守护进程查询路径回归正常。
-- **第二期**：前端渲染 trace_events；FLAGS 类的 dualstack 影响、HTTPS/SRV 本地记录等长尾类别补插桩；geosite 来源规则的 matched pattern 精确化。
+- **后续**：前端已改为按 `role`/`parent` 渲染 DAG；HTTPS/SRV/TXT 已补齐 `[answer]` 事件。把规则正式编译成执行表的二期设计见 [SmartDNS NexT 二期计划](smartdns-next-design.md)。
 
 ### 附记：18 个规则槽位实测（2026-12-04）
 
@@ -140,5 +143,7 @@ proxy-server 四条指令的 `--name`（命名集合、数据源、代理）同�
 呈现定版为 DAG（用户否决线性调用链：链会把 ipset 这类副作用画成主链一环，语义错误）。CLI 与 WebUI 共用一份图模型（提交 ad7deda8 的 DOT 派生规则扩展为节点/边模型）：主路径游标顺序推进；post 动作是旁支不推进游标；上游应答是分叉、汇入 answer；cname 分叉出子请求新根；由某个上游应答引发的处理（如 --no-ignore-ip）挂在该应答下面，不占主路径。
 
 CLI 终端渲染（字符串画图）：自上而下的分层盒子图，Unicode 线框。主路径居 lane 0 并按车道轴线居中对齐（保证竖线精确落在盒子中心）；分支节点在 lane 1 逐个堆叠、经肘形连接从父节点引出、上游应答再汇入 answer；盒子遮挡其后经过的线。实测样本：set（旁支+汇入）、alias（cname 链）、tcprouted 双上游 fan-out、noign 的二层旁支（--no-ignore-ip 挂在 server 应答下）、soa 终止链、flags 多动作主路径，全部渲染正确。
+
+（后来定版：`role`/`parent`/`state` 由核心直接给出，渲染层不再维护主路径游标；并发上游晚到的应答也由父指针汇入同一个 answer。见 [规则检查 DAG 模型](smartdns-rule-inspect-dag.md)。）
 
 另记：ASan 复查发现 `_new_dns_rule_ext` 272 字节泄漏（dns_conf/domain_rule.c:508），是配置解析在 CLI 单次进程退出时未释放，与本次改动无关（改动前配置同样复现），不在本次处理范围。

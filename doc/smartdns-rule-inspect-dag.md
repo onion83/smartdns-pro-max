@@ -19,9 +19,10 @@ RESPONSE_MODE CNAME         TTL         TXT
 
 - `DOMAIN_RULE_FLAGS`：24 位行为掩码。trace 在 match 汇总里把它展开成伪 action
   （`address` / `https-record` / `ignore` / `ipset-ignore` / `nftset-ignore` /
-  `cname-ignore` / `nameserver-ignore` / `--no-cache` / `--enable-cache` /
-  `--no-serve-expired` / `--no-ip-alias` / `--dualstack-ip-selection` /
-  `--no-ignore-ip` / `smartdns-domain`，`src/dns_server/rule_trace.c:60-88`）。
+  `cname-ignore` / `nameserver-ignore` / `group-ignore` / `--no-cache` /
+  `--enable-cache` / `--no-serve-expired` / `--no-ip-alias` /
+  `--dualstack-ip-selection` / `--no-ignore-ip` / `smartdns-domain`，
+  `src/dns_server/rule_trace.c:63-89`）。
   这些伪 action 会改变 DAG 走向，必须纳入依赖分析。
 - `DOMAIN_RULE_NAME`：规则署名，仅作为每条事件的 `rule=` 归属元数据。
 
@@ -47,7 +48,7 @@ RESPONSE_MODE CNAME         TTL         TXT
 | 3. 装载组配置、mdns 预处理 | `dns_server.c:362-369` | 无 | 否 |
 | 4. CNAME 预改写 | `dns_server.c:371-373` | 无（替换 `request->domain_rule`） | 否 |
 | 5. 特殊 qtype 本地记录 | `request.c:1104-1147` | `[answer] srv/txt` | **是** |
-| 6. FLAGS：ignore / SOA | `rules.c:510-669` | `[action] ignore/--no-*`、`[query] address/https-record` | **是**（SOA） |
+| 6. FLAGS：ignore / SOA | `rules.c:510-668` | `[action] ignore/--no-*`、`[query] address/https-record` | **是**（SOA） |
 | 7. 静态地址 | `address.c:71-163` | `[query] address answer: ...` | **是** |
 | 8. HTTPS/SVCB 本地记录 | `request.c:965-1037` | `[answer] https` | **是** |
 | 9. hosts | `dns_server.c:403-406` | `[query] hosts` | **是** |
@@ -56,16 +57,16 @@ RESPONSE_MODE CNAME         TTL         TXT
 | 12. route + 查询修饰 | `dns_server.c:432-439` | `[route] nameserver`、`[query] speed-check-mode` / `response-mode` | 否 |
 | 13. 主 CNAME 改写 | `dns_server.c:441-448` | `[query] cname` | 否（fork 子请求） |
 | 14. 上游并发查询 | `dns_server.c:450+` | `[query] server ...` 每台一条 | 汇入 answer |
-| 15. 后置处理 | `context.c:595+`、`ipset_nftset.c` | `[post] ipset/nftset`（含按族未命中的 skipped） | 否 |
-| 16. 最终答复 | `dns_server.c:740-750` | `[done] answer` | 终止 |
+| 15. 后置处理 | `context.c:580+`、`ipset_nftset.c` | `[post] ipset/nftset`（含按族未命中的 skipped） | 否 |
+| 16. 最终答复 | `dns_server.c:745-751` | `[done] answer` | 终止 |
 
 关键事实：
 
 - **route 与 speed-check/response-mode 只在 cache miss、确定进入网络查询后记录**
   （步骤 12）。因此 address / hosts / 本地记录 / cache 命中的 trace 里不会出现它们。
 - CNAME 分两阶段：预改写（步骤 4）为目标域名重新 walk 规则并替换 `request->domain_rule`
-  （`src/dns_server/cname.c:130-173`），其后的 SOA/address/HTTPS/hosts 用的是
-  **目标域名**的规则；主改写（步骤 13）才创建子请求（`cname.c:175-214`）。
+  （`src/dns_server/cname.c:130-178`），其后的 SOA/address/HTTPS/hosts 用的是
+  **目标域名**的规则；主改写（步骤 13）才创建子请求（`cname.c:180-286`，子请求创建在 211）。
   静态地址并不必然优先于 CNAME。
 - 本地记录（HTTPS/SRV/TXT）是 qtype 定向的短路：只有请求类型等于记录类型才生效。
 
@@ -187,14 +188,21 @@ origin → context? → match → [cname → match]* → nameserver? → server*
 每条事件显式携带：
 
 ```
-phase      : match | route | rewrite | answer | query | post
+phase      : match | action | route | query | answer | response | post | done
 action     : 16 actions + 伪 action
-role       : terminal | decision | modifier | side-effect | server
+role       : match | terminal | decision | modifier | server | answer | post
 qtype      : 该事件适用的查询类型（0=任意）
 parent     : 依赖的事件序号（DAG 直接建边，不再靠前端启发式）
 state      : 仅 server 事件（answered/error/timeout/cancelled）
 terminate  : 只由 role=terminal 事件置 1
 ```
+
+`role` 由核心按 stage/action 统一判定（`rule_trace.c:133-162`）：`match`→match，
+`post`/`response`→post（`ttl` 的 stage 写作 `response`），`done`→answer，
+action=`server`→server，终止型 action→terminal，`nameserver`/`cname`→decision，
+其余（flags、speed-check、response-mode）为 modifier。
+
+`qtype` 目前由 chain 级的 `query_qtype` 统一携带，尚未逐事件下发。
 
 ---
 

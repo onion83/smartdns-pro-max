@@ -445,7 +445,7 @@ answer，图上就出现了 `answer → server` 的倒挂边（fallback 服务�
 
 两台 server 与 answer 是同一节点的下游兄弟，post 仍挂在 answer 下。
 
-WebUI 的 `trace-graph.tsx` 同步调整布局：同一节点的多个 upstream 共享一个 band、
-各占一条 lane（横向并排），读起来是并发查询而不是串行链条；side（post）仍按顺序
-各占一行，排在 upstream 之后的 lane 上。CLI 终端图仍是上下堆叠的泳道，两条 server
-边都从同一父节点发出。
+WebUI 的 `trace-graph.tsx` 保持竖式布局：并发 upstream 各占一行、在同一列内向下堆叠，
+两条 server 边都从同一父节点发出，因此读起来是同一节点的并行分支；画布宽度固定为
+主路径 / 分支 / side 三列，不随服务器数量增长（横向并排会让多服务器场景过宽）。
+post 仍按顺序挂在 answer 下各自成行。CLI 终端图同样是上下堆叠的泳道。

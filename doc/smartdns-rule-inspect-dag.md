@@ -343,3 +343,24 @@ terminate  : 只由 role=terminal 事件置 1
 | TXT | `txt-record /r-txt.test/hello-smartdns` | match → txt → answer |
 | SOA #/#4/#6 | `address /r-soa.test/#4` | match → soa → answer(SOA) |
 | fallback | `server 223.5.5.5 -fallback`（主服务器正常） | 主服务器 answer；fallback 不出现节点 |
+
+---
+
+## 9. 实施结果（2026-12-09）
+
+核心侧已按 §5 的事件契约落地，渲染侧只依赖 `role`/`parent`/`state`：
+
+- 事件新增 `role`（match/decision/modifier/terminal/server/answer/post）、`parent`（DAG 边）、`state`（server 的 answered/error），由 `rule_trace.c` 集中分类与建边；首个 match 作为图根，CNAME 预改写后的 match 挂在改写节点上。
+- route 与 speed-check/response-mode 只在确认进入网络查询后记录（cache miss 之后），终止型应答不再出现 route/server/modifier。
+- 删除 copy_out 对未查询 fallback 的 "no answer (timeout)" 合成；server 节点只来自真实回调。
+- post（ttl/ipset/nftset）在 copy_out 中移到 answer 之后并重定向 parent；本地应答（address/hosts/本地记录）命中 `-rr-ttl` 时也产生 ttl 变换事件。
+- cache 终止事件改为在回复前记录，修复 cache 命中时 answer 先于 cache 的问题。
+- SRV/TXT/HTTPS 本地应答的 terminate 统一为 1。
+
+运行时回归（16 类规则矩阵，见 §8）全部符合期望：本地应答无 route/server；cache 命中为 match → cache → answer；fallback 未查询时无节点；`www.qq.com` 为 answer → 6 个 post；`r-cname.test` 出现目标域名规则的新 match 汇总。
+
+仍存在的已知限制（本次未改）：
+
+1. server 只有 answered/error 两种状态；被首个应答取消的服务器不产生事件（无 cancelled/timeout 节点），需要客户端暴露每台服务器的发送/取消状态。
+2. 同名服务器多次应答只保留第一条（`rule_trace_server_result_add`）。
+3. 全局 `ipset-no-speed`/`nftset-no-speed` 入集节点没有对应的 match action，只有 answer 下的 post 节点。

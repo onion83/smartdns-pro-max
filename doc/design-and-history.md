@@ -185,6 +185,11 @@
   逐台上游的往返时间，因此逐服务器结果只给状态码 / CNAME / IP / TTL，不带 ms；无上游应答时
   显示 `[无上游应答]`。CLI 的最终呈现是文本结果 + 动作链终端图 + DOT，不提供 JSON 输出
   （需要结构化数据时走 WebUI 的 API）。
+- 验证：UDP / TCP / TLS / HTTPS / QUIC / HTTP3 各配一个上游逐一实测，均返回逐服务器结果；
+  QUIC 与 HTTP3 需要构建时 OpenSSL 提供 QUIC API（`--is-quic-supported` 为 0 时该配置会被
+  直接拒绝）。测试容器内 `dns.adguard-dns.com` 只解析出 AAAA，故 QUIC 改用
+  `quic://94.140.14.14 -host-name dns.adguard-dns.com`、H3 用
+  `server-h3 https://223.5.5.5/dns-query -host-name dns.alidns.com` 验证。
 
 ### 3.4 构建与工具链
 

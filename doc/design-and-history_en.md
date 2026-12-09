@@ -216,6 +216,12 @@ Pitfalls encountered during development, grouped by topic.
   (the CLI output strings are not localized). The CLI renders plain text plus a
   terminal graph and DOT; it has no JSON output (use the WebUI API when structured
   data is needed).
+- Verification: one upstream of each type (UDP / TCP / TLS / HTTPS / QUIC / HTTP3) was
+  tested and all returned per-server results. QUIC and HTTP3 require an OpenSSL build
+  with the QUIC API (`--is-quic-supported` returns 0 otherwise and such a config is
+  rejected). The test container resolved `dns.adguard-dns.com` to AAAA only, so QUIC
+  was verified with `quic://94.140.14.14 -host-name dns.adguard-dns.com` and H3 with
+  `server-h3 https://223.5.5.5/dns-query -host-name dns.alidns.com`.
 
 ### 3.4 Build and toolchain
 

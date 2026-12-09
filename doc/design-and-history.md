@@ -82,7 +82,7 @@
 |------|------|
 | `cc84e3d` / `3fb2a10` / `ee2212e` | `--check-domain-rule` 与规则链 API：加入 `IpPingResult` 与 cache 字段、IPv6 服务器支持、按 `response_mode` 选择展示结果 |
 | `f1b885f` / `873b456` | 下载内容无变化时正确重置 `last_update` 定时器（本地文件与 URL 两种路径） |
-| `2201d89` / `2600079` | 激活 geosite 配置；修复 TCP ping use-after-free 崩溃（详见 §3.2） |
+| `2201d89` / `2600079` | 激活 geosite 配置；修复 TCP ping use-after-free 崩溃（详见 §3.3） |
 | `e2df55b` / `4541604` | 合并上游 fast_ping 竞态修复 |
 
 ### 2026-11 — 构建体系与文档完善
@@ -119,9 +119,44 @@
 
 ## 3. 关键问题与解决方案
 
-开发过程中踩过的坑，按主题归类如下。
+开发过程中的关键实现与踩过的坑，按主题归类如下。
 
-### 3.1 geosite 子系统
+### 3.1 主定时器与 geosite 的定时调度
+
+geosite 的 5 秒检查不使用缓存的时间轮，而是挂在查询主循环上；两者分工如下。
+
+```
+┌──────────────── 时间轮线程（1 秒一跳）────────────────┐
+│ DNS 查询写入缓存 ──> tw_timer_list 挂表               │
+│ 到期 ──> dns_cache_expired() ──> 删除 / 预取 / 重挂表 │
+└───────────────────────────────────────────────────────┘
+        （只服务 DNS 缓存，与 geosite 无交集）
+
+epoll 主循环（100 ms 基础节拍）
+├─ 每 10 拍：秒级维护（TCP 空闲、IPv6 就绪、缓存落盘、统计）
+├─ sec % 5 == 0
+│   ├─ hosts 更新
+│   └─ geosite_check_and_download()
+│       ├─ 按每个源的 interval 门控
+│       ├─ 本地文件：stat/hash 检测 → 有变化 → 主线程立即 reload
+│       └─ URL 源：pthread_create + detach 后台下载（阻塞 HTTP、ETag、重试）
+│                        │
+│                        └─ eventfd 唤醒主循环 → 主线程 reload
+└─ 请求队列为空时，epoll_wait 睡到约 1 秒
+```
+
+**为什么 geosite 不共用缓存的时间轮**
+
+- 缓存过期是"量大、回调极短、绝不阻塞"的定时，放独立线程最合适，1 秒分辨率也够用。
+- geosite 的 5 秒检查是粗粒度任务，而且本地文件变化后的 reload 要改 ART 规则表、清 DNS 缓存，
+  必须和查询处理在同一线程，所以它挂在主循环上，只做 stat/hash 这类轻量判断。
+- URL 下载是阻塞 I/O（curl 超时可达数百秒，还带重试），放主循环会卡住所有 DNS 查询，
+  因此每个源单独开一个 detached 线程；线程只负责下载，完成后用 eventfd 把"可以 reload 了"
+  交回主线程。定时仍归主循环，下载线程不承担定时职责。
+
+一句话：时间轮管缓存到期，主循环管周期性检查，geosite 的独立线程只用于避免阻塞下载。
+
+### 3.2 geosite 子系统
 
 **Rust 端无法感知 `conf-file` 子配置中的 geosite 指令**（`c50ffaf`）
 
@@ -145,7 +180,7 @@
 - 方案：分别在 URL 下载与本地文件两条检测路径上，于「无变更」分支中重置
   `last_update` 计时。
 
-### 3.2 稳定性（崩溃类）
+### 3.3 稳定性（崩溃类）
 
 **TCP ping use-after-free**
 
@@ -165,7 +200,7 @@
 - 方案：重构 reload 逻辑（hash 查找替代线性扫描、分阶段替换规则表、
   清除受影响域名缓存），并做代码评审修复（`a2ad637`）。
 
-### 3.3 规则链诊断（check-domain-rule）
+### 3.4 规则链诊断（check-domain-rule）
 
 **IPv6 服务器不支持**
 
@@ -206,7 +241,7 @@
   `quic://94.140.14.14 -host-name dns.adguard-dns.com`、H3 用
   `server-h3 https://223.5.5.5/dns-query -host-name dns.alidns.com` 验证。
 
-### 3.4 构建与工具链
+### 3.5 构建与工具链
 
 **Makefile 语法错误**（`c6517eb`）
 
@@ -234,40 +269,3 @@
 
 - 结论：FFI 与链接依赖 Linux 工具链，统一走 Docker（builder-base → builder/release 二阶段），
   本地 macOS 仅用于前端开发。
-
----
-
-## 4. 主定时器与 geosite 的定时调度
-
-geosite 的 5 秒检查不使用缓存的时间轮，而是挂在查询主循环上；两者分工如下。
-
-```
-┌──────────────── 时间轮线程（1 秒一跳）────────────────┐
-│ DNS 查询写入缓存 ──> tw_timer_list 挂表               │
-│ 到期 ──> dns_cache_expired() ──> 删除 / 预取 / 重挂表 │
-└───────────────────────────────────────────────────────┘
-        （只服务 DNS 缓存，与 geosite 无交集）
-
-epoll 主循环（100 ms 基础节拍）
-├─ 每 10 拍：秒级维护（TCP 空闲、IPv6 就绪、缓存落盘、统计）
-├─ sec % 5 == 0
-│   ├─ hosts 更新
-│   └─ geosite_check_and_download()
-│       ├─ 按每个源的 interval 门控
-│       ├─ 本地文件：stat/hash 检测 → 有变化 → 主线程立即 reload
-│       └─ URL 源：pthread_create + detach 后台下载（阻塞 HTTP、ETag、重试）
-│                        │
-│                        └─ eventfd 唤醒主循环 → 主线程 reload
-└─ 请求队列为空时，epoll_wait 睡到约 1 秒
-```
-
-**为什么 geosite 不共用缓存的时间轮**
-
-- 缓存过期是"量大、回调极短、绝不阻塞"的定时，放独立线程最合适，1 秒分辨率也够用。
-- geosite 的 5 秒检查是粗粒度任务，而且本地文件变化后的 reload 要改 ART 规则表、清 DNS 缓存，
-  必须和查询处理在同一线程，所以它挂在主循环上，只做 stat/hash 这类轻量判断。
-- URL 下载是阻塞 I/O（curl 超时可达数百秒，还带重试），放主循环会卡住所有 DNS 查询，
-  因此每个源单独开一个 detached 线程；线程只负责下载，完成后用 eventfd 把"可以 reload 了"
-  交回主线程。定时仍归主循环，下载线程不承担定时职责。
-
-一句话：时间轮管缓存到期，主循环管周期性检查，geosite 的独立线程只用于避免阻塞下载。

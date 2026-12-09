@@ -95,7 +95,7 @@ Organized by timeline (see git log for the full history; only major milestones a
 |------|------|
 | `cc84e3d` / `3fb2a10` / `ee2212e` | `--check-domain-rule` and rule-chain API: added `IpPingResult` and cache fields, IPv6 server support, result selection per `response_mode` |
 | `f1b885f` / `873b456` | Correctly reset `last_update` timers when downloads report no change (both URL and local-file paths) |
-| `2201d89` / `2600079` | Activated geosite config; fixed TCP ping use-after-free crash (see §3.2) |
+| `2201d89` / `2600079` | Activated geosite config; fixed TCP ping use-after-free crash (see §3.3) |
 | `e2df55b` / `4541604` | Merged upstream fast_ping race-condition fixes |
 
 ### 2026-11 — build system and documentation
@@ -132,9 +132,50 @@ Change scale (relative to upstream `origin/master`, as of 2026-11):
 
 ## 3. Key Problems and Solutions
 
-Pitfalls encountered during development, grouped by topic.
+Key implementation notes and pitfalls, grouped by topic.
 
-### 3.1 Geosite subsystem
+### 3.1 Main Timer and geosite Scheduling
+
+The geosite 5-second check does not use the cache timer wheel; it rides the query main loop.
+The split is:
+
+```
+┌──────────────── Timer-wheel thread (1 s tick) ────────────────┐
+│ DNS answer cached ──> queue tw_timer_list                     │
+│ expiry ──> dns_cache_expired() ──> delete / prefetch / re-arm │
+└───────────────────────────────────────────────────────────────┘
+        (DNS cache only, no overlap with geosite)
+
+epoll main loop (100 ms base tick)
+├─ every 10 ticks: per-second work (TCP idle, IPv6 ready, cache dump, stats)
+├─ sec % 5 == 0
+│   ├─ refresh hosts file
+│   └─ geosite_check_and_download()
+│       ├─ gate each source by its own interval
+│       ├─ local file: stat/hash -> changed -> reload on the main thread
+│       └─ URL source: pthread_create + detach background download
+│                        (blocking HTTP, ETag, retries)
+│                        │
+│                        └─ eventfd wakes the main loop -> reload there
+└─ when the request queue is empty, epoll_wait sleeps up to ~1 s
+```
+
+**Why geosite does not share the cache timer wheel**
+
+- Cache expiry is high-volume, has very short callbacks, and must never block; a dedicated
+  thread with 1-second resolution fits it well.
+- The geosite 5-second check is coarse-grained, and a reload after a local file change rewrites
+  the ART rule table and flushes the DNS cache, so it must run on the same thread as query
+  handling. It therefore stays on the main loop and only does cheap stat/hash checks there.
+- URL downloads are blocking I/O (curl timeouts up to hundreds of seconds, plus retries); running
+  them on the main loop would stall every DNS query. Each source gets its own detached thread,
+  which only downloads and then hands "ready to reload" back to the main thread via eventfd.
+  Timing stays with the main loop; download threads do not schedule anything.
+
+In one line: the wheel handles cache expiry, the main loop handles periodic checks, and
+geosite's separate threads exist only to keep blocking downloads off the DNS path.
+
+### 3.2 Geosite subsystem
 
 **Rust side could not see geosite directives in `conf-file` sub-configs** (`c50ffaf`)
 
@@ -163,7 +204,7 @@ Pitfalls encountered during development, grouped by topic.
 - Solution: reset the `last_update` timer on the "no change" branch in both the
   URL download and local-file detection paths.
 
-### 3.2 Stability (crashes)
+### 3.3 Stability (crashes)
 
 **TCP ping use-after-free**
 
@@ -188,7 +229,7 @@ Pitfalls encountered during development, grouped by topic.
   table replacement, clearing caches of affected domains), plus code-review fixes
   (`a2ad637`).
 
-### 3.3 Rule-chain diagnostics (check-domain-rule)
+### 3.4 Rule-chain diagnostics (check-domain-rule)
 
 **No IPv6 server support**
 
@@ -238,7 +279,7 @@ Pitfalls encountered during development, grouped by topic.
   was verified with `quic://94.140.14.14 -host-name dns.adguard-dns.com` and H3 with
   `server-h3 https://223.5.5.5/dns-query -host-name dns.alidns.com`.
 
-### 3.4 Build and toolchain
+### 3.5 Build and toolchain
 
 **Makefile syntax errors** (`c6517eb`)
 
@@ -273,46 +314,3 @@ Pitfalls encountered during development, grouped by topic.
 - Conclusion: FFI and linking depend on the Linux toolchain; always build via Docker
   (builder-base → builder/release, two stages); macOS locally is used for frontend
   development only.
-
----
-
-## 4. Main Timer and geosite Scheduling
-
-The geosite 5-second check does not use the cache timer wheel; it rides the query main loop.
-The split is:
-
-```
-┌──────────────── Timer-wheel thread (1 s tick) ────────────────┐
-│ DNS answer cached ──> queue tw_timer_list                     │
-│ expiry ──> dns_cache_expired() ──> delete / prefetch / re-arm │
-└───────────────────────────────────────────────────────────────┘
-        (DNS cache only, no overlap with geosite)
-
-epoll main loop (100 ms base tick)
-├─ every 10 ticks: per-second work (TCP idle, IPv6 ready, cache dump, stats)
-├─ sec % 5 == 0
-│   ├─ refresh hosts file
-│   └─ geosite_check_and_download()
-│       ├─ gate each source by its own interval
-│       ├─ local file: stat/hash -> changed -> reload on the main thread
-│       └─ URL source: pthread_create + detach background download
-│                        (blocking HTTP, ETag, retries)
-│                        │
-│                        └─ eventfd wakes the main loop -> reload there
-└─ when the request queue is empty, epoll_wait sleeps up to ~1 s
-```
-
-**Why geosite does not share the cache timer wheel**
-
-- Cache expiry is high-volume, has very short callbacks, and must never block; a dedicated
-  thread with 1-second resolution fits it well.
-- The geosite 5-second check is coarse-grained, and a reload after a local file change rewrites
-  the ART rule table and flushes the DNS cache, so it must run on the same thread as query
-  handling. It therefore stays on the main loop and only does cheap stat/hash checks there.
-- URL downloads are blocking I/O (curl timeouts up to hundreds of seconds, plus retries); running
-  them on the main loop would stall every DNS query. Each source gets its own detached thread,
-  which only downloads and then hands "ready to reload" back to the main thread via eventfd.
-  Timing stays with the main loop; download threads do not schedule anything.
-
-In one line: the wheel handles cache expiry, the main loop handles periodic checks, and
-geosite's separate threads exist only to keep blocking downloads off the DNS path.

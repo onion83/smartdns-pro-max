@@ -115,6 +115,9 @@ SmartDNS 同样提供编译脚本（`package/build-pkg.sh`），支持 LuCI、De
 - [构建指南](doc/build.md)（[English](doc/build_en.md)） — Docker 镜像体系、构建步骤、CI 自动构建
 - [设计意图与开发历史](doc/design-and-history.md)（[English](doc/design-and-history_en.md)） — 设计目标、架构分层、主要历史修改与踩坑记录
 - [Geosite 配置说明](doc/geosite-config.md)（[English](doc/geosite-config_en.md)） — `geosite-updater` / `geosite-dat` / `geosite-set` / `domain-rules` 完整语法指令与参数说明
+- [从分槽模型到 action 抽象](doc/inspect-pro-max-design.md) — 18 个规则槽位的由来与局限、action 抽象的必要性，以及一期 trace 的实现附记
+- [规则检查 DAG 模型](doc/smartdns-rule-inspect-dag.md) — 16 个 action 的语义、执行时序、依赖矩阵、事件契约与验收矩阵
+- [NexT 二期计划](doc/smartdns-next-design.md) — 解析 / 匹配 / 动作三引擎：规则编译成执行计划、全正则匹配、geosite 编译期展开
 
 ## 上游使用文档
 

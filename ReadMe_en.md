@@ -117,6 +117,9 @@ SmartDNS also provides packaging scripts (`package/build-pkg.sh`) for LuCI, Debi
 - [Build Guide](doc/build_en.md) ([中文](doc/build.md)) — Docker image set, build steps, CI automated builds
 - [Design Intent and Development History](doc/design-and-history_en.md) ([中文](doc/design-and-history.md)) — design goals, architecture layers, major development history, and pitfalls solved in this fork
 - [Geosite Configuration Guide](doc/geosite-config_en.md) ([中文](doc/geosite-config.md)) — full syntax and parameters of `geosite-updater` / `geosite-dat` / `geosite-set` / `domain-rules`
+- [From Slot Model to Action Abstraction](doc/inspect-pro-max-design.md) (in Chinese) — where the 18 rule slots come from and where they fall short, why an action abstraction is needed, plus phase-1 trace implementation notes
+- [Rule Inspect DAG Model](doc/smartdns-rule-inspect-dag.md) (in Chinese) — semantics, execution order, dependency matrix, event contract, and acceptance matrices for the 16 actions
+- [NexT Phase 2 Plan](doc/smartdns-next-design.md) (in Chinese) — parse / match / action engines: rules compiled into execution plans, full regex matching, and compile-time geosite expansion
 
 ## Upstream Documentation
 

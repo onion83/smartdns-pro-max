@@ -86,6 +86,18 @@ SmartDNS 在查询引擎和性能上是成熟的作品，这篇文章只针对�
 - **验证**（本地，TCP 模拟上游）：address 短路、#4 SOA、ignore 丢弃、nameserver 分组路由、cname 改写全链、speed-check none、rr-ttl、ipset 入集均输出预期动作链；普通守护进程查询路径回归正常。
 - **后续**：前端已改为按 `role`/`parent` 渲染 DAG；HTTPS/SRV/TXT 已补齐 `[answer]` 事件。把规则正式编译成执行表的二期设计见 [SmartDNS NexT 二期计划](smartdns-next-design.md)。
 
+### 附记：一次查询只有一个响应包
+
+「逐服务器真实查询」容易被读成每台上游都会回一个包给客户端，实际不是：一次被追踪的查询只向客户端发出**一个**响应包，`response-mode` 决定这个包由谁、在什么时刻产生；其余上游的应答只用于测速、写缓存或补全 trace。
+
+- `first-ping`：`speed_check.c` 中第一台上游的首个 ping 成功即调用 `_dns_server_request_complete()`，其余 ping 不再回复；
+- `fastest-ip`：测速完成后取 RTT 最小的 IP，达到阈值可提前结束，总上限为 `DNS_REQUEST_MAX_TIMEOUT`（950ms）；
+- `fastest-response`：第一台上游应答即 `_dns_server_reply_passthrough()` 直接回包并清空 `ip_map`，之后继续测速，后续结果只进缓存。
+
+`dns_request->notified` 原子门（`request.c`、`context.c`）保证应答不会被发送第二次。trace 中晚到的上游应答只汇入 fan-out（`DNS_TRACE_QUERY_GRACE_MS` = 300ms 宽限），所以检查器能列出「后来才回来的服务器」，而客户端实际只收到第一个包。
+
+检查器的输入完全由配置与检查参数决定：`--check-record-type` 决定 qtype，`--clear-cache` 决定是否先把该域名从缓存清掉再查，`--query-all-servers` 决定是否连同 fallback 组一起问且不写缓存。CLI 与 WebUI 传入同一组参数、走同一个 `dns_server_trace_domain()`，因此看到的时序与最终答复与运行时一致。
+
 ### 附记：18 个规则槽位实测（2026-12-04）
 
 对全部 18 个 `enum domain_rule` 槽位逐个构造配置实跑 trace：17 个有完整的

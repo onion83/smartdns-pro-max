@@ -26,7 +26,8 @@
 1. **内核能力**：在 C 核心中实现 `geosite-dat` / `geosite-set` / `domain-rules` 规则体系，
    支持本地 list 文件与远程 URL 两种数据源，热重载规则时同步清除受影响的 DNS 缓存；
 2. **诊断工具**：提供 `--check-domain-rule` CLI 与 WebUI 规则检查器，输出完整规则匹配链
-   （规则 ID、动作、cache 状态、服务器组、每台服务器的真实查询结果），JSON 输出便于脚本化；
+   （规则 ID、动作、cache 状态、服务器组、每台服务器的真实查询结果、动作链终端图 / DOT）。
+   CLI 与 WebUI 共用同一条真实查询管线，输出随配置与检查参数变化，不再各自实现一套查询；
 3. **WebUI 管理**：复用 smartdns-ui Rust 插件，通过 FFI 暴露 geosite 数据源列表、文件元数据、
    单文件下载、强制下载、子配置编辑等 API，前端可视化编辑；
 4. **可复现构建**：重构 Docker 构建管线（amd64/arm64，`TARGETARCH` 双架构合一），
@@ -155,6 +156,7 @@
 
 - 问题：`_parse_server_addr()` 与 `_resolve_udp_query()` 只支持 IPv4。
 - 方案：解析层支持 `[::1]:53` 格式；查询层改用 `sockaddr_storage` 与 `AF_INET6`。
+  （该探测实现现已删除，见下条。）
 
 **response_mode 展示不一致**（`3fb2a10` / `ee2212e`）
 
@@ -163,7 +165,7 @@
 - 方案：`domain_rule_check_result` 与 `domain_rule_resolve_chain` 增加
   `response_mode` 字段（默认取全局配置，规则级覆盖）；`FIRST_PING_IP` 取首个
   有 IP 的服务器，`FASTEST_RESPONSE` / `FASTEST_IP` 取 ping_ms 最小者；
-  Rust→前端统一转换为字符串。
+  Rust→前端统一转换为字符串。（这套手写选择逻辑随后随探测路径一并删除，见下条。）
 
 **curl 下载暂存文件安全**
 
@@ -171,6 +173,18 @@
   提取 `_geosite_download_one_url()` 公共核心函数供 async/sync 两路复用；
   `geosite_download_url_files_sync()` 覆盖 URL 下载（ETag/重试）与本地文件
   变更检测（mtime/crc32/md5）。
+
+**CLI 与 WebUI 统一走 trace 查询管线**（`c211434`）
+
+- 问题：CLI 的逐服务器结果由 `domain_rule.c` 自己实现同步探测（`_parse_server_addr`、
+  `_resolve_udp_query`、并行 job、`_resolve_query_servers`），只覆盖部分协议，与运行时 /
+  WebUI 的查询路径是两套代码；`response-mode`、超时等行为只能另行模拟，容易与实际运行结果分叉。
+- 方案：删除整条手写探测路径（净删 645 行），CLI 改为和 WebUI 一样调用
+  `dns_server_trace_domain()`，在同一个真实请求上同时产出 `RESULT:` 与 `TRACE:` 段，
+  覆盖运行时支持的全部上游类型（UDP / TCP / TLS / HTTPS / QUIC / HTTP3）。异步管线不回报
+  逐台上游的往返时间，因此逐服务器结果只给状态码 / CNAME / IP / TTL，不带 ms；无上游应答时
+  显示 `[无上游应答]`。CLI 的最终呈现是文本结果 + 动作链终端图 + DOT，不提供 JSON 输出
+  （需要结构化数据时走 WebUI 的 API）。
 
 ### 3.4 构建与工具链
 

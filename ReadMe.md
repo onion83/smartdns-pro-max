@@ -58,7 +58,7 @@ docker run -d \
 
 ![Geosite 数据查看器](doc/smartdns-pro-max_geosite-data-viewer.png)
 
-- **规则链诊断**：`--check-domain-rule` CLI（JSON 输出）与 WebUI 规则检查器，展示命中的规则与动作、Cache 状态、服务器组、每台服务器的真实查询结果（状态码 / CNAME 链 / IP 列表），支持 `response-mode` 与 IPv6 服务器
+- **规则链诊断**：`--check-domain-rule` CLI 与 WebUI 规则检查器，展示命中的规则与动作、Cache 状态、服务器组、每台服务器的真实查询结果（状态码 / CNAME 链 / IP 列表），以及终端图 / DOT 形式的动作链；CLI 与 WebUI 共用同一条真实查询管线，支持 UDP / TCP / TLS / HTTPS / QUIC / HTTP3 上游，结果随 `response-mode`、`--clear-cache`、`--query-all-servers` 等配置与检查参数变化
 
 ![规则检查器](doc/smartdns-pro-max_rule-inspect.png)
 - **配置在线编辑**：WebUI 中多配置文件切换编辑，保存即时生效。**仅限于 geosite 的数据内容变更**，如果涉及到其他指令和配置修改，仍需重启。

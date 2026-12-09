@@ -59,7 +59,7 @@ docker run -d --name smartdns-pro-max \
 
 ![Geosite data viewer](doc/smartdns-pro-max_geosite-data-viewer.png)
 
-- **Rule-chain diagnostics**: `--check-domain-rule` CLI (JSON output) and the WebUI rule inspector show matched rules and actions, cache status, server groups, and real per-server query results (status code / CNAME chain / IP list), with `response-mode` and IPv6 server support
+- **Rule-chain diagnostics**: the `--check-domain-rule` CLI and the WebUI rule inspector show matched rules and actions, cache status, server groups, real per-server query results (status code / CNAME chain / IP list), and the action chain as a terminal graph or DOT. The CLI and WebUI share one real query pipeline, covering UDP / TCP / TLS / HTTPS / QUIC / HTTP3 upstreams, and results follow configuration and check flags such as `response-mode`, `--clear-cache` and `--query-all-servers`
 
 ![Rule inspector](doc/smartdns-pro-max_rule-inspect.png)
 - **Online config editing**: switch between and edit multiple config files in the WebUI, effective on save. **Limited to geosite data-content changes** — other directives and config modifications still require a restart.

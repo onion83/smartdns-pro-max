@@ -92,6 +92,28 @@ Local cache files of URL sources are stored under data-dir, named `{domain}-{fil
 - `https://example.com/path/gfw.list` → `{data-dir}/example.com-gfw.list`
 - `https://raw.githubusercontent.com/xxx/domains` → `{data-dir}/raw.githubusercontent.com-domains`
 
+### Relation to `--check-domain-rule`
+
+Before matching rules, `smartdns --check-domain-rule` synchronously prepares URL sources,
+but it only downloads sources that have **no local cache file yet**. Sources with a cache
+are used directly, with no network request (so a check does not wait on HTTP every time).
+To force a refresh, use the "Download" button in the WebUI, or call the internal
+`geosite_download_url_files_sync_force()`, which ignores the cache and downloads again.
+
+On a cache hit the check command prints:
+
+```
+  cn-services: cached, skip download (/var/lib/smartdns/example.com-cn.list)
+```
+
+When a download actually happens, progress is printed per source so a long silent run is
+not mistaken for a hang:
+
+```
+  cn-services: downloading https://example.com/cn.list ...
+  cn-services: downloaded
+```
+
 ### Domain List Format
 
 One domain per line, with the following formats supported:

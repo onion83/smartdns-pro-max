@@ -34,7 +34,9 @@ with four goals:
    clear the affected DNS caches when rules are hot-reloaded;
 2. **Diagnostics**: provide the `--check-domain-rule` CLI and a WebUI rule inspector
    that output the complete rule-matching chain (rule ID, action, cache status, server
-   group, and real query results per server), with JSON output for scripting;
+   group, real query results per server, and the action chain as a terminal graph or
+   DOT). The CLI and WebUI share one real query pipeline, so their output follows the
+   configuration and check flags instead of each implementing its own queries;
 3. **WebUI management**: reuse the smartdns-ui Rust plugin and expose geosite data
    source lists, file metadata, single-file download, forced download, sub-config
    editing, etc. over FFI, with a visual frontend;
@@ -177,7 +179,8 @@ Pitfalls encountered during development, grouped by topic.
 
 - Problem: `_parse_server_addr()` and `_resolve_udp_query()` only handled IPv4.
 - Solution: the parser now accepts `[::1]:53` format; the query layer switched to
-  `sockaddr_storage` with `AF_INET6`.
+  `sockaddr_storage` with `AF_INET6`. (That probing implementation has since been
+  removed — see the entry below.)
 
 **Inconsistent response_mode display** (`3fb2a10` / `ee2212e`)
 
@@ -187,7 +190,8 @@ Pitfalls encountered during development, grouped by topic.
   `domain_rule_resolve_chain` (defaults to the global setting, overridable per rule);
   `FIRST_PING_IP` takes the first server with an IP, while `FASTEST_RESPONSE` /
   `FASTEST_IP` take the one with the lowest ping_ms; Rust→frontend conversion is
-  uniformly string-based.
+  uniformly string-based. (That hand-written selection logic was later removed
+  together with the probing path — see the entry below.)
 
 **Safe staging for curl downloads**
 
@@ -195,6 +199,23 @@ Pitfalls encountered during development, grouped by topic.
   → `/tmp`); extracted `_geosite_download_one_url()` as a shared core used by both
   async/sync paths; `geosite_download_url_files_sync()` covers URL downloads
   (ETag/retries) and local-file change detection (mtime/crc32/md5).
+
+**CLI and WebUI share the traced query pipeline** (`c211434`)
+
+- Problem: the CLI implemented its own synchronous probing in `domain_rule.c`
+  (`_parse_server_addr`, `_resolve_udp_query`, parallel jobs, `_resolve_query_servers`),
+  covering only some protocols; it was a second query path beside the runtime and the
+  WebUI, so behaviors such as `response-mode` and timeouts had to be re-simulated and
+  could diverge from real results.
+- Solution: removed the whole hand-written path (645 lines net), and switched the CLI
+  to call `dns_server_trace_domain()` like the WebUI, producing the `RESULT:` and
+  `TRACE:` sections from the same real request and covering every upstream type the
+  runtime supports (UDP / TCP / TLS / HTTPS / QUIC / HTTP3). The async pipeline does
+  not report per-upstream round-trip time, so per-server results carry status code /
+  CNAME / IP / TTL but no ms; when no upstream answers, it prints `[无上游应答]`
+  (the CLI output strings are not localized). The CLI renders plain text plus a
+  terminal graph and DOT; it has no JSON output (use the WebUI API when structured
+  data is needed).
 
 ### 3.4 Build and toolchain
 

@@ -736,7 +736,7 @@ int _dns_server_process_srv(struct dns_request *request)
 
 	if (!list_empty(&request->srv_list)) {
 		struct dns_request_srv *first_srv = list_first_entry(&request->srv_list, struct dns_request_srv, list);
-		rule_trace_add(request, "answer", "srv", 0, "answer: %s:%d prio=%d weight=%d", first_srv->host,
+		rule_trace_add(request, "answer", "srv", 1, "answer: %s:%d prio=%d weight=%d", first_srv->host,
 				   first_srv->port, first_srv->priority, first_srv->weight);
 	}
 
@@ -776,7 +776,7 @@ static int _dns_server_process_txt(struct dns_request *request)
 
 	if (!list_empty(&request->txt_list)) {
 		struct dns_request_txt *first_txt = list_first_entry(&request->txt_list, struct dns_request_txt, list);
-		rule_trace_add(request, "answer", "txt", 0, "answer: %s", first_txt->text);
+		rule_trace_add(request, "answer", "txt", 1, "answer: %s", first_txt->text);
 	}
 
 	struct dns_server_post_context context;
@@ -1018,7 +1018,7 @@ int _dns_server_process_https_svcb(struct dns_request *request)
 	if (!list_empty(&request->https_svcb_list)) {
 		struct dns_request_https *first_svcb =
 			list_first_entry(&request->https_svcb_list, struct dns_request_https, list);
-		rule_trace_add(request, "answer", "https", 0, "answer: target=%s port=%d prio=%d", first_svcb->target,
+		rule_trace_add(request, "answer", "https", 1, "answer: target=%s port=%d prio=%d", first_svcb->target,
 				   first_svcb->port, first_svcb->priority);
 
 		request->rcode = DNS_RC_NOERROR;

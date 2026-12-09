@@ -1324,67 +1324,47 @@ static void _trace_graph_add(struct trace_graph *g, int kind, int parent, const 
 
 static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, struct trace_graph *g)
 {
-	int last_main = 0;
+	int event_node[RULE_TRACE_MAX_EVENTS];
 	int pending_up[TRACE_GRAPH_MAX_NODES];
 	int pending_num = 0;
-	int last_up = -1;
-	int cache_hit = 0;
 	int i = 0;
 
 	g->num = 0;
+	for (i = 0; i < RULE_TRACE_MAX_EVENTS; i++) {
+		event_node[i] = -1;
+	}
 	_trace_graph_add(g, TG_ROOT, -1, chain->domain, "");
 
-	/* A cache hit answers without contacting any server: skip the
-	 * nameserver node so the graph reads domain -> cache -> answer. */
-	for (i = 0; i < chain->trace_event_num; i++) {
-		if (strcmp(chain->trace_events[i].stage, "query") == 0 &&
-			strcmp(chain->trace_events[i].action, "cache") == 0) {
-			cache_hit = 1;
-			break;
-		}
-	}
-
-	for (i = 0; i < chain->trace_event_num; i++) {
+	/* Edges come from the explicit role/parent recorded by the core: no
+	 * structural heuristics here anymore. */
+	for (i = 0; i < chain->trace_event_num && i < RULE_TRACE_MAX_EVENTS; i++) {
 		const struct rule_trace_event_info *event = &chain->trace_events[i];
 		char token[128];
-		int idx = 0;
+		int parent = 0;
+		int node_idx = 0;
 
-		if (strcmp(event->stage, "match") == 0) {
+		if (event->role == RULE_TRACE_ROLE_MATCH) {
 			continue;
 		}
 
-		if (cache_hit != 0 && strcmp(event->action, "nameserver") == 0) {
-			continue;
+		if (event->parent >= 0 && event->parent < i && event_node[event->parent] >= 0) {
+			parent = event_node[event->parent];
 		}
 
-		if (strcmp(event->stage, "post") == 0) {
-			_trace_graph_add(g, TG_SIDE, last_main, event->action, event->detail);
-			continue;
-		}
-
-		if (strcmp(event->stage, "query") == 0 && strcmp(event->action, "server") == 0) {
-			_trace_graph_add(g, TG_UPSTREAM, last_main, "server", event->detail);
-			last_up = g->num - 1;
+		token[0] = '\0';
+		switch (event->role) {
+		case RULE_TRACE_ROLE_SERVER:
+			_trace_graph_add(g, TG_UPSTREAM, parent, "server", event->detail);
+			node_idx = g->num - 1;
 			if (pending_num < TRACE_GRAPH_MAX_NODES) {
-				pending_up[pending_num++] = last_up;
+				pending_up[pending_num++] = node_idx;
 			}
-			continue;
-		}
-
-		if (pending_num > 0 && strcmp(event->stage, "done") != 0 && strcmp(event->stage, "answer") != 0 &&
-			strcmp(event->action, "cname") != 0) {
-			/* a processing step caused by an upstream reply (e.g.
-			 * --no-ignore-ip): hang it off that reply, not the main path */
-			_trace_graph_add(g, TG_SIDE, last_up, event->action, "");
-			continue;
-		}
-
-		/* a main-path node; pending upstream replies join into it when it
-		 * is the answer (or the cname that became the answer) */
-		if (strcmp(event->action, "nameserver") == 0) {
-			_trace_token(event->detail, "group=", token, sizeof(token));
-			_trace_graph_add(g, TG_MAIN, last_main, "nameserver", token);
-		} else if (strcmp(event->stage, "done") == 0) {
+			break;
+		case RULE_TRACE_ROLE_POST:
+			_trace_graph_add(g, TG_SIDE, parent, event->action, event->detail);
+			node_idx = g->num - 1;
+			break;
+		case RULE_TRACE_ROLE_ANSWER:
 			_trace_token(event->detail, "ips=", token, sizeof(token));
 			if (token[0] == '\0') {
 				/* non-IP record types: show the rdata text after "rdata="
@@ -1397,29 +1377,32 @@ static void _trace_graph_build(const struct domain_rule_resolve_chain *chain, st
 			if (token[0] == '\0' && strstr(event->detail, "has_soa=1") != NULL) {
 				snprintf(token, sizeof(token), "SOA");
 			}
-			_trace_graph_add(g, TG_MAIN, last_main, "answer", token[0] != '\0' ? token : "no ip");
-		} else {
-			const char *l2 = "";
-			if (strcmp(event->action, "cache") == 0 || strcmp(event->action, "hosts") == 0) {
-				l2 = event->detail;
+			_trace_graph_add(g, TG_MAIN, parent, "answer", token[0] != '\0' ? token : "no ip");
+			node_idx = g->num - 1;
+			while (pending_num > 0) {
+				pending_num--;
+				g->nodes[pending_up[pending_num]].join = node_idx;
 			}
-			_trace_graph_add(g, TG_MAIN, last_main, event->action, l2);
+			break;
+		default:
+			if (strcmp(event->action, "nameserver") == 0) {
+				_trace_token(event->detail, "group=", token, sizeof(token));
+				_trace_graph_add(g, TG_MAIN, parent, "nameserver", token);
+			} else if (strcmp(event->action, "cname") == 0) {
+				_trace_token(event->detail, "rewrite to ", token, sizeof(token));
+				_trace_graph_add(g, TG_MAIN, parent, "cname", token);
+			} else {
+				const char *l2 = "";
+				if (strcmp(event->action, "cache") == 0 || strcmp(event->action, "hosts") == 0) {
+					l2 = event->detail;
+				}
+				_trace_graph_add(g, TG_MAIN, parent, event->action, l2);
+			}
+			node_idx = g->num - 1;
+			break;
 		}
-		idx = g->num - 1;
-		while (pending_num > 0) {
-			pending_num--;
-			g->nodes[pending_up[pending_num]].join = idx;
-		}
-		last_up = -1;
-		last_main = idx;
 
-		if (strcmp(event->action, "cname") == 0) {
-			_trace_token(event->detail, "rewrite to ", token, sizeof(token));
-			if (token[0] != '\0') {
-				_trace_graph_add(g, TG_MAIN, last_main, token, "");
-				last_main = g->num - 1;
-			}
-		}
+		event_node[i] = node_idx;
 	}
 }
 

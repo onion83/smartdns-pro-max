@@ -1128,6 +1128,9 @@ struct RuleTraceEventInfo {
     rule_name: [u8; DOMAIN_RULE_NAME_MAX_LEN],
     matched: [u8; DNS_MAX_CNAME_LEN],
     detail: [u8; 256],
+    role: i32,
+    parent: i32,
+    state: i32,
     terminate: i32,
 }
 
@@ -1259,12 +1262,33 @@ pub fn trace_domain_chain(
         let mut trace_events = Vec::new();
         for i in 0..chain.trace_event_num {
             let ev = &chain.trace_events[i as usize];
+            let role = match ev.role {
+                0 => "match",
+                1 => "decision",
+                2 => "modifier",
+                3 => "terminal",
+                4 => "server",
+                5 => "answer",
+                6 => "post",
+                _ => "unknown",
+            };
+            let state = match ev.state {
+                1 => "answered",
+                2 => "error",
+                3 => "timeout",
+                4 => "cancelled",
+                _ => "unknown",
+            };
             trace_events.push(serde_json::json!({
                 "stage": cstr(&ev.stage),
                 "action": cstr(&ev.action),
                 "rule_name": cstr(&ev.rule_name),
                 "matched": cstr(&ev.matched),
                 "detail": cstr(&ev.detail),
+                "role": role,
+                "role_num": ev.role,
+                "parent": ev.parent,
+                "state": state,
                 "terminate": ev.terminate != 0,
             }));
         }

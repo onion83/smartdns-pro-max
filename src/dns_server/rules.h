@@ -50,6 +50,8 @@ int _dns_server_passthrough_rule_check(struct dns_request *request, const char *
 
 void _dns_server_process_speed_rule(struct dns_request *request);
 
+void _dns_server_trace_query_modifiers(struct dns_request *request);
+
 void _dns_server_get_domain_rule_by_domain(struct dns_request *request, const char *domain, int out_log);
 
 #ifdef __cplusplus

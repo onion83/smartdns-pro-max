@@ -96,6 +96,8 @@ struct rule_trace *rule_trace_new(void)
 
 	atomic_set(&trace->refcnt, 1);
 	trace->id = (unsigned int)atomic_inc_return(&_rule_trace_next_id);
+	trace->last_main = -1;
+	trace->last_answer = -1;
 	pthread_mutex_init(&trace->lock, NULL);
 	return trace;
 }
@@ -124,21 +126,55 @@ void rule_trace_put(struct rule_trace *trace)
 	free(trace);
 }
 
-void rule_trace_add_event(struct rule_trace *trace, const char *stage, const char *action, const char *rule_name,
-						  const char *matched, int terminate, const char *fmt, ...)
+/* Classify an event centrally so every call site does not have to repeat the
+ * DAG semantics. Renderers use role/parent instead of guessing structure from
+ * the linear event order. */
+static int _rule_trace_event_role(const char *stage, const char *action)
+{
+	if (strcmp(stage, "match") == 0) {
+		return RULE_TRACE_ROLE_MATCH;
+	}
+
+	if (strcmp(action, "server") == 0) {
+		return RULE_TRACE_ROLE_SERVER;
+	}
+
+	if (strcmp(stage, "post") == 0 || strcmp(stage, "response") == 0) {
+		return RULE_TRACE_ROLE_POST;
+	}
+
+	if (strcmp(stage, "done") == 0) {
+		return RULE_TRACE_ROLE_ANSWER;
+	}
+
+	if (strcmp(action, "soa") == 0 || strcmp(action, "address") == 0 || strcmp(action, "hosts") == 0 ||
+		strcmp(action, "cache") == 0 || strcmp(action, "https") == 0 || strcmp(action, "srv") == 0 ||
+		strcmp(action, "txt") == 0) {
+		return RULE_TRACE_ROLE_TERMINAL;
+	}
+
+	if (strcmp(action, "nameserver") == 0 || strcmp(action, "cname") == 0) {
+		return RULE_TRACE_ROLE_DECISION;
+	}
+
+	return RULE_TRACE_ROLE_MODIFIER;
+}
+
+static void _rule_trace_add_event_ex(struct rule_trace *trace, const char *stage, const char *action,
+									 const char *rule_name, const char *matched, int state, int terminate,
+									 const char *fmt, va_list ap)
 {
 	struct rule_trace_event_info *event = NULL;
 	char detail[sizeof(event->detail)];
-	va_list ap;
 	int i = 0;
+	int role = 0;
 
 	if (trace == NULL) {
 		return;
 	}
 
-	va_start(ap, fmt);
 	vsnprintf(detail, sizeof(detail), fmt, ap);
-	va_end(ap);
+	role = _rule_trace_event_role(stage, action);
 
 	pthread_mutex_lock(&trace->lock);
 	/* Record identical events only once: some instrumented helpers run per
@@ -157,7 +193,47 @@ void rule_trace_add_event(struct rule_trace *trace, const char *stage, const cha
 		return;
 	}
 
-	event = &trace->events[trace->event_count++];
+	event = &trace->events[trace->event_count];
+	event->role = role;
+	event->state = state;
+	event->terminate = terminate;
+
+	/* Parent/edge semantics, evaluated while still holding the lock so
+	 * concurrently appended server replies get a consistent main path:
+	 *  - MATCH starts the graph;
+	 *  - DECISION/MODIFIER/TERMINAL extend the main path;
+	 *  - SERVER hangs off the current main node and does not advance it;
+	 *  - ANSWER attaches to the main path and becomes the post anchor;
+	 *  - POST attaches to the latest answer (fallback: main path). */
+	switch (role) {
+	case RULE_TRACE_ROLE_MATCH:
+		/* The first summary opens the graph and becomes its root; later
+		 * summaries are not graph nodes, they keep the current main path
+		 * so subsequent events attach to whatever forked this walk (the
+		 * cname rewrite for a child request). */
+		event->parent = trace->last_main;
+		if (trace->last_main < 0) {
+			trace->last_main = trace->event_count;
+		}
+		break;
+	case RULE_TRACE_ROLE_SERVER:
+		event->parent = trace->last_main;
+		break;
+	case RULE_TRACE_ROLE_ANSWER:
+		event->parent = trace->last_main;
+		trace->last_answer = trace->event_count;
+		trace->last_main = trace->event_count;
+		break;
+	case RULE_TRACE_ROLE_POST:
+		event->parent = trace->last_answer >= 0 ? trace->last_answer : trace->last_main;
+		break;
+	default:
+		event->parent = trace->last_main;
+		trace->last_main = trace->event_count;
+		break;
+	}
+
+	trace->event_count++;
 	safe_strncpy(event->stage, stage, sizeof(event->stage));
 	safe_strncpy(event->action, action, sizeof(event->action));
 	if (rule_name != NULL) {
@@ -167,8 +243,17 @@ void rule_trace_add_event(struct rule_trace *trace, const char *stage, const cha
 		safe_strncpy(event->matched, matched, sizeof(event->matched));
 	}
 	safe_strncpy(event->detail, detail, sizeof(event->detail));
-	event->terminate = terminate;
 	pthread_mutex_unlock(&trace->lock);
+}
+
+void rule_trace_add_event(struct rule_trace *trace, const char *stage, const char *action, const char *rule_name,
+						  const char *matched, int terminate, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	_rule_trace_add_event_ex(trace, stage, action, rule_name, matched, RULE_TRACE_SERVER_UNKNOWN, terminate, fmt, ap);
+	va_end(ap);
 }
 
 void rule_trace_server_result_add(struct rule_trace *trace, const struct rule_trace_server_result *rr)
@@ -223,8 +308,6 @@ static const char *_rule_trace_request_rule_name(struct dns_request *request)
 void rule_trace_add(struct dns_request *request, const char *stage, const char *action, int terminate,
 					const char *fmt, ...)
 {
-	struct rule_trace_event_info tmp_event;
-	char detail[sizeof(tmp_event.detail)];
 	va_list ap;
 
 	if (request == NULL || request->trace == NULL) {
@@ -232,11 +315,23 @@ void rule_trace_add(struct dns_request *request, const char *stage, const char *
 	}
 
 	va_start(ap, fmt);
-	vsnprintf(detail, sizeof(detail), fmt, ap);
+	_rule_trace_add_event_ex(request->trace, stage, action, _rule_trace_request_rule_name(request), request->domain,
+							 RULE_TRACE_SERVER_UNKNOWN, terminate, fmt, ap);
 	va_end(ap);
+}
 
-	rule_trace_add_event(request->trace, stage, action, _rule_trace_request_rule_name(request), request->domain,
-						 terminate, "%s", detail);
+void rule_trace_add_server(struct dns_request *request, int state, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (request == NULL || request->trace == NULL) {
+		return;
+	}
+
+	va_start(ap, fmt);
+	_rule_trace_add_event_ex(request->trace, "query", "server", _rule_trace_request_rule_name(request),
+							 request->domain, state, 0, fmt, ap);
+	va_end(ap);
 }
 
 void rule_trace_match_summary(struct dns_request *request)

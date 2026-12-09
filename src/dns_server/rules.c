@@ -667,68 +667,83 @@ void _dns_server_process_speed_rule(struct dns_request *request)
 	check_order = _dns_server_get_dns_rule(request, DOMAIN_RULE_CHECKSPEED);
 	if (check_order != NULL) {
 		request->check_order_list = check_order;
-
-		if (request->trace) {
-			char detail[128];
-			int pos = 0;
-			int active = 0;
-			int i = 0;
-
-			pos = snprintf(detail, sizeof(detail), "mode:");
-			for (i = 0; i < DOMAIN_CHECK_NUM; i++) {
-				switch (check_order->orders[i].type) {
-				case DOMAIN_CHECK_ICMP:
-					pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%sping", active ? "," : " ");
-					active++;
-					break;
-				case DOMAIN_CHECK_TCP:
-					pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%stcp:%d", active ? "," : " ",
-									check_order->orders[i].tcp_port);
-					active++;
-					break;
-				case DOMAIN_CHECK_TCP_SYN:
-					pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%stcp-syn:%d", active ? "," : " ",
-									check_order->orders[i].tcp_port);
-					active++;
-					break;
-				default:
-					break;
-				}
-				if (pos >= (int)sizeof(detail) - 1) {
-					break;
-				}
-			}
-			if (active == 0) {
-				snprintf(detail, sizeof(detail), "mode: none (speed check skipped)");
-			}
-			rule_trace_add(request, "query", "speed-check", 0, "%s", detail);
-		}
 	}
 
 	/* get response mode */
 	response_mode = _dns_server_get_dns_rule(request, DOMAIN_RULE_RESPONSE_MODE);
 	if (response_mode != NULL) {
 		request->response_mode = response_mode->mode;
+	} else {
+		request->response_mode = request->conf->dns_response_mode;
+	}
+}
 
-		if (request->trace) {
-			const char *mode_name = "unknown";
-			switch (response_mode->mode) {
-			case DNS_RESPONSE_MODE_FIRST_PING_IP:
-				mode_name = "first-ping";
+/* Emit the speed-check / response-mode annotations. Called only after the
+ * request is committed to a network query (cache miss), so a cache or local
+ * answer never shows modifiers that were not used. */
+void _dns_server_trace_query_modifiers(struct dns_request *request)
+{
+	struct dns_domain_check_orders *check_order = NULL;
+	struct dns_response_mode_rule *response_mode = NULL;
+
+	if (request == NULL || request->trace == NULL) {
+		return;
+	}
+
+	check_order = _dns_server_get_dns_rule(request, DOMAIN_RULE_CHECKSPEED);
+	if (check_order != NULL) {
+		char detail[128];
+		int pos = 0;
+		int active = 0;
+		int i = 0;
+
+		pos = snprintf(detail, sizeof(detail), "mode:");
+		for (i = 0; i < DOMAIN_CHECK_NUM; i++) {
+			switch (check_order->orders[i].type) {
+			case DOMAIN_CHECK_ICMP:
+				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%sping", active ? "," : " ");
+				active++;
 				break;
-			case DNS_RESPONSE_MODE_FASTEST_IP:
-				mode_name = "fastest-ip";
+			case DOMAIN_CHECK_TCP:
+				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%stcp:%d", active ? "," : " ",
+								check_order->orders[i].tcp_port);
+				active++;
 				break;
-			case DNS_RESPONSE_MODE_FASTEST_RESPONSE:
-				mode_name = "fastest-response";
+			case DOMAIN_CHECK_TCP_SYN:
+				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%stcp-syn:%d", active ? "," : " ",
+								check_order->orders[i].tcp_port);
+				active++;
 				break;
 			default:
 				break;
 			}
-			rule_trace_add(request, "query", "response-mode", 0, "mode=%s", mode_name);
+			if (pos >= (int)sizeof(detail) - 1) {
+				break;
+			}
 		}
-	} else {
-		request->response_mode = request->conf->dns_response_mode;
+		if (active == 0) {
+			snprintf(detail, sizeof(detail), "mode: none (speed check skipped)");
+		}
+		rule_trace_add(request, "query", "speed-check", 0, "%s", detail);
+	}
+
+	response_mode = _dns_server_get_dns_rule(request, DOMAIN_RULE_RESPONSE_MODE);
+	if (response_mode != NULL) {
+		const char *mode_name = "unknown";
+		switch (response_mode->mode) {
+		case DNS_RESPONSE_MODE_FIRST_PING_IP:
+			mode_name = "first-ping";
+			break;
+		case DNS_RESPONSE_MODE_FASTEST_IP:
+			mode_name = "fastest-ip";
+			break;
+		case DNS_RESPONSE_MODE_FASTEST_RESPONSE:
+			mode_name = "fastest-response";
+			break;
+		default:
+			break;
+		}
+		rule_trace_add(request, "query", "response-mode", 0, "mode=%s", mode_name);
 	}
 }
 

@@ -169,6 +169,11 @@ int _dns_server_process_cname_pre(struct dns_request *request)
 
 	rule_trace_add(request, "query", "cname", 0, "rewrite to %s", cname->cname);
 
+	/* The rule set was replaced by the target domain's rules: record the new
+	 * summary so the trace shows the actions that actually apply from here on
+	 * instead of the original domain's actions. */
+	rule_trace_match_summary(request);
+
 	return 0;
 }
 

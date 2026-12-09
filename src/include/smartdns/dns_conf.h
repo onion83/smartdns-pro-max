@@ -341,12 +341,36 @@ struct dns_server_query_result {
  * order; together they form the full action chain of a domain. */
 #define RULE_TRACE_MAX_EVENTS 48
 
+/* DAG role of one trace event. Renderers build edges from `role`/`parent`
+ * instead of inferring structure from the linear event order. */
+enum rule_trace_event_role {
+	RULE_TRACE_ROLE_MATCH = 0,    /* rule walk summary (not rendered as a node) */
+	RULE_TRACE_ROLE_DECISION,     /* route / cname rewrite: advances the main path */
+	RULE_TRACE_ROLE_MODIFIER,     /* flags / speed-check / response-mode: annotates the path */
+	RULE_TRACE_ROLE_TERMINAL,     /* address / soa / hosts / cache / local record: ends the path */
+	RULE_TRACE_ROLE_SERVER,       /* one upstream server exchange */
+	RULE_TRACE_ROLE_ANSWER,       /* aggregated final answer (done) */
+	RULE_TRACE_ROLE_POST,         /* ttl / ipset / nftset: hangs off the answer */
+};
+
+/* Lifecycle state of an upstream exchange. Only SERVER events carry one. */
+enum rule_trace_server_state {
+	RULE_TRACE_SERVER_UNKNOWN = 0,
+	RULE_TRACE_SERVER_ANSWERED,   /* a reply arrived (any rcode) */
+	RULE_TRACE_SERVER_ERROR,      /* the exchange failed */
+	RULE_TRACE_SERVER_TIMEOUT,    /* confirmed timeout */
+	RULE_TRACE_SERVER_CANCELLED,  /* another server answered first */
+};
+
 struct rule_trace_event_info {
 	char stage[24];        /* pipeline stage: match/route/action/query/answer/response/post/done */
 	char action[32];       /* action kind: address/soa/ignore/cname/nameserver/ipset/... */
 	char rule_name[DOMAIN_RULE_NAME_MAX_LEN]; /* rule that produced this action, "" if n/a */
 	char matched[DNS_MAX_CNAME_LEN];          /* domain the action fired for */
 	char detail[256];                         /* human readable parameters / outcome */
+	int role;                                 /* enum rule_trace_event_role */
+	int parent;                               /* index of the event this one depends on, -1 = root */
+	int state;                                /* enum rule_trace_server_state (SERVER events only) */
 	int terminate;                            /* non-zero: processing stopped after this action */
 };
 

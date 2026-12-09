@@ -22,6 +22,7 @@
 #include "dns_server.h"
 #include "prefetch.h"
 #include "request.h"
+#include "rule_trace.h"
 #include "rules.h"
 #include "soa.h"
 
@@ -302,6 +303,10 @@ static int _dns_server_process_cache_packet(struct dns_request *request, struct 
 	context.do_reply = 1;
 	context.is_cache_reply = 1;
 	context.reply_ttl = _dns_server_get_expired_ttl_reply(request, dns_cache);
+	/* The reply below emits the "answer" event synchronously, so the cache
+	 * terminal must be recorded first or the trace would show the cache hit
+	 * after the answer it produced. */
+	rule_trace_add(request, "query", "cache", 1, "answered from cache");
 	ret = _dns_server_reply_passthrough(&context);
 out:
 	if (cache_packet) {

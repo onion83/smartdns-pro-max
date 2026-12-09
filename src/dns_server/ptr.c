@@ -22,6 +22,7 @@
 #include "local_addr.h"
 #include "mdns.h"
 #include "request.h"
+#include "rule_trace.h"
 #include "rules.h"
 #include "soa.h"
 
@@ -314,6 +315,11 @@ int _dns_server_get_local_ttl(struct dns_request *request)
 	/* get domain rule flag */
 	ttl_rule = _dns_server_get_dns_rule(request, DOMAIN_RULE_TTL);
 	if (ttl_rule != NULL) {
+		/* Local answers (address/hosts local records) honour the TTL rule
+		 * too; emit the same annotation the upstream/cache path emits so
+		 * the DAG shows the transform for every answer source. */
+		rule_trace_add(request, "response", "ttl", 0, "ttl rule: ttl=%d min=%d max=%d", ttl_rule->ttl,
+					   ttl_rule->ttl_min, ttl_rule->ttl_max);
 		if (ttl_rule->ttl > 0) {
 			return ttl_rule->ttl;
 		}

@@ -48,7 +48,8 @@ static const char *_rule_trace_action_names[DOMAIN_RULE_MAX] = {
 	[DOMAIN_RULE_RESPONSE_MODE] = "response-mode",
 	[DOMAIN_RULE_CNAME] = "cname",
 	[DOMAIN_RULE_TTL] = "ttl",
-	[DOMAIN_RULE_NAME] = "name",
+	/* DOMAIN_RULE_NAME is deliberately absent: a rule name is attribution
+	 * metadata carried in event->rule_name, not an action. */
 	[DOMAIN_RULE_TXT] = "txt",
 };
 
@@ -404,6 +405,31 @@ void rule_trace_add_set(struct dns_request *request, const char *action, const c
 	rule_trace_add(request, "post", action, 0, "%s%s%s", set_name, sep, ip);
 }
 
+/* A CNAME pre-rewrite re-walks the same domain, and a child request sharing
+ * this trace walks a different domain. Keep one summary per domain: later
+ * summaries for an already summarized domain would only repeat the same
+ * node in the CLI/DAG. */
+static int _rule_trace_has_match_summary(struct rule_trace *trace, const char *domain)
+{
+	int found = 0;
+	int i = 0;
+
+	if (trace == NULL || domain == NULL) {
+		return 0;
+	}
+
+	pthread_mutex_lock(&trace->lock);
+	for (i = 0; i < trace->event_count; i++) {
+		if (trace->events[i].role == RULE_TRACE_ROLE_MATCH &&
+			strncmp(trace->events[i].matched, domain, sizeof(trace->events[i].matched)) == 0) {
+			found = 1;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&trace->lock);
+	return found;
+}
+
 void rule_trace_match_summary(struct dns_request *request)
 {
 	char detail[256];
@@ -412,6 +438,10 @@ void rule_trace_match_summary(struct dns_request *request)
 	int i = 0;
 
 	if (request == NULL || request->trace == NULL) {
+		return;
+	}
+
+	if (_rule_trace_has_match_summary(request->trace, request->domain)) {
 		return;
 	}
 

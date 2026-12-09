@@ -371,3 +371,13 @@ terminate  : 只由 role=terminal 事件置 1
 `rule_trace_add_set()` 按 action + 集合名合并，同一集合只保留一条事件，
 detail 写成 `集合 += ip1, ip2, ...`（重复 IP 自动忽略，缓冲区满时以 ` ...` 截断）。
 CLI 事件列表、WebUI 执行事件和 DAG 节点同步精简：该用例从 6 条变为 3 条。
+
+### 9.2 match 汇总去重与 rule-name 归属（2026-12-09 补充）
+
+- `rule-name` 只是规则命名（归属元数据），不是 action。match 汇总跳过 `DOMAIN_RULE_NAME`，
+  它只出现在每条事件的 `rule=` 字段；`_rule_trace_action_names` 中已无 `"name"` 映射。
+- CNAME 预改写会对同一域名二次 walk，原先产生两条同域名的 match 汇总
+  （后者只是把目标域名规则又报一遍）。现在同 `matched` 域名只保留第一条汇总，
+  子请求的目标域名仍单独产生一条；`r-cname.test` 从 3 条 match 降为 2 条。
+- 不再合并的重复项：`server`（每次实际上游查询/重试都保留）、`answer`（不同来源/子请求）、
+  各 `ignore` flag（语义不同）；它们都带有独立信息，合并会丢失诊断价值。

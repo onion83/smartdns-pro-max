@@ -342,152 +342,40 @@ Saving a geosite file via the WebUI triggers an immediate reload:
 
 ---
 
-## Appendix: SmartDNS Main Timer Implementation
+## Appendix: Main Timer and geosite Scheduling
 
-> This section looks at the two timing mechanisms in this branch: the timer-wheel thread used for
-> cache expiry, and the tick of the query-serving main loop. The geosite 5-second check belongs to
-> the latter and has nothing to do with `dns_timer_*`.
+```
+┌──────────────── Timer-wheel thread (1 s tick) ────────────────┐
+│ DNS answer cached ──> queue tw_timer_list                     │
+│ expiry ──> dns_cache_expired() ──> delete / prefetch / re-arm │
+└───────────────────────────────────────────────────────────────┘
+        (DNS cache only, no overlap with geosite)
 
-### 1. Two clocks
-
-| | Timer-wheel thread | epoll main loop |
-|---|---|---|
-| Entry | `dns_timer_init()` → `tw_init_timers()` | `dns_server_run()` |
-| Tick | fixed 1 second | 100 ms base, stretched to about 1 s when idle |
-| Thread | dedicated pthread | main thread |
-| Responsibility | DNS cache entry expiry | TCP idle reclaim, IPv6 readiness check, hosts update, geosite check, stats, cache dump |
-
-The split is deliberate: cache expiry involves many timers with very short callbacks, so running
-it on its own thread does not disturb the query event loop; a geosite hot reload changes rule
-tables and flushes the DNS cache and must stay serialized with query handling, so it belongs to
-the main loop.
-
-### 2. A five-level timer wheel
-
-`struct tw_base` is a Linux-kernel-style five-level wheel:
-
-- `tv1`: 1024 slots (`TVR_BITS = 10`), one second per slot, covering 1024 seconds;
-- `tv2`–`tv5`: 64 slots each (`TVN_BITS = 6`), each level 64× wider than the previous one;
-- total span `MAX_TVAL = 2^(10 + 4×6) - 1` seconds, about 2^34 s (~545 years); longer expiries are
-  clamped to this limit;
-- a timer is a `struct tw_timer_list` with an embedded `list_head`, owned by the user's object
-  (a cache entry), so inserting into the wheel needs no allocation.
-
-Callers pass a **relative number of seconds**. `tw_add_timer()` converts it to a logical instant
-under the spinlock:
-
-```c
-timer->expires += base->jiffies - 1;
+epoll main loop (100 ms base tick)
+├─ every 10 ticks: per-second work (TCP idle, IPv6 ready, cache dump, stats)
+├─ sec % 5 == 0
+│   ├─ refresh hosts file
+│   └─ geosite_check_and_download()
+│       ├─ gate each source by its own interval
+│       ├─ local file: stat/hash -> changed -> reload on the main thread
+│       └─ URL source: pthread_create + detach background download
+│                        (blocking HTTP, ETag, retries)
+│                        │
+│                        └─ eventfd wakes the main loop -> reload there
+└─ when the request queue is empty, epoll_wait sleeps up to ~1 s
 ```
 
-It then picks a level from `expires - jiffies`: less than 1024 seconds goes to `tv1`, larger
-values to `tv2`…`tv5`; an already-expired timer (negative difference) goes into the current `tv1`
-slot and fires on the next tick.
+**Why geosite does not share the cache timer wheel**
 
-### 3. The runner thread
+- Cache expiry is high-volume, has very short callbacks, and must never block; a dedicated
+  thread with 1-second resolution fits it well.
+- The geosite 5-second check is coarse-grained, and a reload after a local file change rewrites
+  the ART rule table and flushes the DNS cache, so it must run on the same thread as query
+  handling. It therefore stays on the main loop and only does cheap stat/hash checks there.
+- URL downloads are blocking I/O (curl timeouts up to hundreds of seconds, plus retries); running
+  them on the main loop would stall every DNS query. Each source gets its own detached thread,
+  which only downloads and then hands "ready to reload" back to the main thread via eventfd.
+  Timing stays with the main loop; download threads do not schedule anything.
 
-`timer_work()` is a permanent thread that loops over three steps:
-
-1. `run_timers()` handles the current tick;
-2. align the next wake-up to a 1-second boundary relative to the start time
-   (`expect_time = start_time + n × 1000`), avoiding accumulated drift from callback run time;
-3. `pthread_cond_timedwait()` until that instant; the same condition variable doubles as the stop
-   signal, and the clock is `CLOCK_MONOTONIC`.
-
-Inside `run_timers()`:
-
-- when the low 10 bits of `jiffies` are 0 (a `tv1` wrap), `tv2` is cascaded; because
-  `_tw_cascade()` returns the bucket index, deeper levels continue only when that index is 0
-  (the next level's wrap), and `tv3` / `tv4` / `tv5` follow the same rule;
-- the whole current `tv1` slot is moved to a temporary list, `jiffies++`, then each callback runs;
-- **the spinlock is released before each callback**, so callbacks may safely `add` / `del` / `mod`
-  timers — cache expiry relies on exactly that.
-
-The price is that callbacks run serially on the timer thread: any blocking callback delays every
-cache expiry on that thread, and logical time falls behind the wall clock. Today callbacks only
-touch cache state and submit prefetches, with no network waits, so the impact is bounded.
-
-### 4. Logical time: no catch-up, no replay
-
-`jiffies` starts from the `gettimeofday()` second count and then increments once per tick. It is not
-wall-clock time but "seconds the wheel has walked":
-
-- NTP stepping the wall clock neither jumps nor rewinds timers;
-- after a process pause (SIGSTOP, container freeze, host suspend) `jiffies` does not catch up, so
-  due timers are postponed uniformly instead of firing in a burst;
-- a slow callback also advances `jiffies` only by ticks, so expiry slips later but no slot is
-  skipped.
-
-That is the right trade-off for a DNS cache: deleting an expired entry a little late only keeps
-the cache around longer, while a wall-clock jump invalidating a large batch of entries at once
-would be much worse.
-
-### 5. Resolution and boundaries
-
-- 1-second resolution; no sub-second timers. A due instant is recorded as "jiffies at insertion +
-  timeout - 1", so the actual firing error is 1–2 ticks and usually slightly early.
-- `tw_add_timer()` does not check whether a timer is already queued; for a pending timer you must
-  use `tw_mod_timer*()`. The cache code does "call `dns_timer_mod()` first, and only when it
-  returns 0 (was not pending) follow with `dns_timer_add()`".
-- `tw_mod_timer_pending()` only adjusts pending timers; for a non-pending timer it returns 0 and
-  does not queue it. `tw_mod_timer()` always queues the timer.
-- On shutdown `dns_timer_stop()` only stops and joins the thread; `base` stays usable for `del`
-  until `dns_timer_destroy()` after the cache is torn down. `_smartdns_exit()` stops the timer
-  before exiting the client/server precisely so no callback touches objects being destroyed.
-
-### 6. The only user: the DNS cache
-
-In this branch the wheel has exactly one user, `src/dns_cache.c`. A cache entry is queued at
-insert time; on expiry `dns_cache_expired()` calls `_dns_server_cache_expired()` and acts on the
-returned action:
-
-| Action | Behavior |
-|---|---|
-| `OK` | release one reference; with prefetch enabled the entry is left for the prefetch response to update |
-| `UPDATE` | re-arm with `info.timeout` (no caller currently returns this) |
-| `DEL` | delete the entry (unhash, unlink, remove timer) |
-| `RETRY` | the comment intends a retry after 5 minutes (`DNS_CACHE_FAIL_TIMEOUT`) |
-
-The queued delay is not the raw TTL: `_dns_server_get_cache_timeout()` combines `prefetch`,
-`serve-expired`, EDNS0 DO and other settings; with prefetch off, a non-NOERROR result is deleted
-on expiry.
-
-One implementation detail worth noting: when the callback runs, the timer has already been
-detached from the wheel, and `dns_timer_mod()` now only modifies pending timers
-(`tw_mod_timer_pending()`). The `UPDATE` / `RETRY` branches therefore do not actually re-arm the
-timer; they only release one reference. A successful prefetch re-arms it through
-`dns_cache_update_timer()` in the prefetch response, so the normal path is unaffected; when
-prefetch submission fails (`RETRY`), the entry stays in the hash until a query for the same name
-replaces it or capacity eviction removes it. It is never served as valid cache (a TTL check
-follows the lookup), but this differs from the "retry after 5 minutes" comment.
-
-### 7. The main loop's 100 ms / 1 s / 5 s cadence
-
-`dns_server_run()` uses 100 ms as its base tick:
-
-- each tick calls `_dns_server_period_run(msec)`; when `msec % 10 == 0` the per-second maintenance
-  runs (TCP idle check, IPv6 readiness check, cache dump, stats);
-- the second counter `sec` increments on every per-second maintenance, and when `sec % 5 == 0`
-  the hosts file is refreshed and `geosite_check_and_download()` is called;
-- when the request list is empty, `msec` is rounded up to a multiple of 10 and `epoll_wait` sleeps
-  up to about one second, cutting idle CPU while still guaranteeing that per-second work is not
-  skipped;
-- after a stall, the loop performs maintenance once for the current `msec`; missed seconds are not
-  replayed one by one. The 5-second check therefore counts executions rather than wall time and is
-  postponed, never caught up in a burst.
-
-geosite URL downloads do not run in the main loop: a due source is submitted to a background
-thread, and completion writes an eventfd that wakes the main loop, which then runs
-`geosite_reload_rules()` on the main thread. That is why the timer wheel has no part in geosite —
-a hot reload needs the main-thread context, not a short "run at this instant" callback.
-
-### 8. Summary
-
-- Cache expiry: dedicated wheel thread, 1-second resolution, logical time, re-armable and
-  removable, serial callbacks;
-- Service maintenance: query main loop, 100 ms base tick, per-second work, 5-second
-  geosite/hosts, idle frequency reduction;
-- neither depends on the wall clock; after a pause they postpone rather than compensate;
-- the boundary is clear: the wheel only handles single-object, short, non-blocking timers;
-  anything needing main-thread context or able to block goes to the main loop or a background
-  thread plus eventfd.
+In one line: the wheel handles cache expiry, the main loop handles periodic checks, and
+geosite's separate threads exist only to keep blocking downloads off the DNS path.

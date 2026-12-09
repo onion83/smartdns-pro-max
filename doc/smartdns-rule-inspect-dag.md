@@ -364,3 +364,10 @@ terminate  : 只由 role=terminal 事件置 1
 1. server 只有 answered/error 两种状态；被首个应答取消的服务器不产生事件（无 cancelled/timeout 节点），需要客户端暴露每台服务器的发送/取消状态。
 2. 同名服务器多次应答只保留第一条（`rule_trace_server_result_add`）。
 3. 全局 `ipset-no-speed`/`nftset-no-speed` 入集节点没有对应的 match action，只有 answer 下的 post 节点。
+
+### 9.1 ipset/nftset 事件合并（2026-12-09 补充）
+
+每个应答 IP 单独发一条 post 事件过于啰嗦：`www.qq.com` 两个 A 记录 × 三个集合会产生 6 条。
+`rule_trace_add_set()` 按 action + 集合名合并，同一集合只保留一条事件，
+detail 写成 `集合 += ip1, ip2, ...`（重复 IP 自动忽略，缓冲区满时以 ` ...` 截断）。
+CLI 事件列表、WebUI 执行事件和 DAG 节点同步精简：该用例从 6 条变为 3 条。

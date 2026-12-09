@@ -87,6 +87,11 @@ void rule_trace_add(struct dns_request *request, const char *stage, const char *
 void rule_trace_add_server(struct dns_request *request, int state, const char *fmt, ...)
 	__attribute__((format(printf, 3, 4)));
 
+/* Record an ipset/nftset post action. Repeated calls for the same set merge
+ * their IPs into one event ("<set> += ip1, ip2, ...") instead of emitting one
+ * event per answer record. Safe to call with a NULL trace. */
+void rule_trace_add_set(struct dns_request *request, const char *action, const char *set_name, const char *ip);
+
 /* Record the "match" event summarizing which rule actions the domain rule
  * walk collected for this request. Call once, right after the walk. */
 void rule_trace_match_summary(struct dns_request *request);

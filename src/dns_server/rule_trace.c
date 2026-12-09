@@ -334,6 +334,76 @@ void rule_trace_add_server(struct dns_request *request, int state, const char *f
 	va_end(ap);
 }
 
+void rule_trace_add_set(struct dns_request *request, const char *action, const char *set_name, const char *ip)
+{
+	struct rule_trace *trace = NULL;
+	const char *sep = " += ";
+	size_t sep_len = strlen(sep);
+	size_t name_len = 0;
+	size_t ip_len = 0;
+	size_t used = 0;
+	int i = 0;
+
+	if (request == NULL || request->trace == NULL || action == NULL || set_name == NULL || ip == NULL) {
+		return;
+	}
+
+	trace = request->trace;
+	name_len = strlen(set_name);
+	ip_len = strlen(ip);
+	if (ip_len == 0) {
+		return;
+	}
+
+	pthread_mutex_lock(&trace->lock);
+	for (i = 0; i < trace->event_count; i++) {
+		struct rule_trace_event_info *ev = &trace->events[i];
+		const char *values = NULL;
+		const char *p = NULL;
+
+		if (ev->role != RULE_TRACE_ROLE_POST || strcmp(ev->action, action) != 0) {
+			continue;
+		}
+		if (strncmp(ev->detail, set_name, name_len) != 0 ||
+			strncmp(ev->detail + name_len, sep, sep_len) != 0) {
+			continue;
+		}
+
+		values = ev->detail + name_len + sep_len;
+		/* Do not emit the same IP twice for one set (multiple A records can
+		 * repeat an address). Compare whole comma-separated tokens. */
+		for (p = values; *p != '\0';) {
+			const char *comma = strstr(p, ", ");
+			size_t token_len = comma != NULL ? (size_t)(comma - p) : strlen(p);
+
+			if (token_len == ip_len && strncmp(p, ip, ip_len) == 0) {
+				pthread_mutex_unlock(&trace->lock);
+				return;
+			}
+			if (comma == NULL) {
+				break;
+			}
+			p = comma + 2;
+		}
+
+		used = strlen(ev->detail);
+		if (used >= 4 && strcmp(ev->detail + used - 4, " ...") == 0) {
+			break;
+		}
+		if (used + 2 + ip_len + 1 <= sizeof(ev->detail)) {
+			memcpy(ev->detail + used, ", ", 2);
+			memcpy(ev->detail + used + 2, ip, ip_len + 1);
+		} else if (used + 5 <= sizeof(ev->detail)) {
+			memcpy(ev->detail + used, " ...", 5);
+		}
+		pthread_mutex_unlock(&trace->lock);
+		return;
+	}
+	pthread_mutex_unlock(&trace->lock);
+
+	rule_trace_add(request, "post", action, 0, "%s%s%s", set_name, sep, ip);
+}
+
 void rule_trace_match_summary(struct dns_request *request)
 {
 	char detail[256];

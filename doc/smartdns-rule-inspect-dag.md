@@ -153,9 +153,9 @@ domain ──► match(原始规则) ────┼─────────�
 
 ---
 
-## 5. 目标 DAG 模型
+## 4. 目标 DAG 模型
 
-### 5.1 节点
+### 4.1 节点
 
 | 节点 | 来源 | 说明 |
 |---|---|---|
@@ -167,14 +167,14 @@ domain ──► match(原始规则) ────┼─────────�
 | `server` | 实际上游查询 | 属性：role=primary/fallback、state=answered/error/timeout/cancelled |
 | `post` | ttl / ipset / nftset | 必须是 answer 的子节点 |
 
-### 5.2 边与顺序
+### 4.2 边与顺序
 
 ```
 origin → context? → match → [cname → match]* → nameserver? → server* → answer → post*
                               └→ 终止型 action → answer(来源) → post*（仅当有 IP）
 ```
 
-### 5.3 服务器节点状态
+### 4.3 服务器节点状态
 
 - `answered`：有应答（含 rcode）。
 - `error`：发送/解析错误。
@@ -182,7 +182,7 @@ origin → context? → match → [cname → match]* → nameserver? → server*
 - `cancelled`：同组已有应答，本轮被取消（不画 timeout）。
 - `not-queried`：fallback 未进入轮次（不生成节点，或折叠为汇总）。
 
-### 5.4 事件契约
+### 4.4 事件契约
 
 每条事件显式携带：
 
@@ -198,7 +198,7 @@ terminate  : 只由 role=terminal 事件置 1
 
 ---
 
-## 6. 逐 action 的期望 DAG（验收标准）
+## 5. 逐 action 的期望 DAG（验收标准）
 
 | action | 期望图形 | 禁止出现 |
 |---|---|---|
@@ -218,7 +218,7 @@ terminate  : 只由 role=terminal 事件置 1
 
 ---
 
-## 8. 附：16 类规则的最小验证矩阵
+## 6. 附：16 类规则的最小验证矩阵
 
 | 类别 | 配置样例 | 期望主链 |
 |---|---|---|

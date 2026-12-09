@@ -55,7 +55,7 @@ RESPONSE_MODE CNAME         TTL         TXT
 | 9. HTTPS/SVCB 本地记录 | `request.c:965-1037` | `[answer] https` | **是** |
 | 10. hosts | `dns_server.c:407-410` | `[query] hosts` | **是** |
 | 11. qtype 相关 SOA | `dns_server.c:413-415` | `[query] address`（单族地址规则） | **是** |
-| 12. speed-check / response-mode | `rules.c:661-733` | `[query] speed-check` / `response-mode` | 否 |
+| 12. speed-check / response-mode | `rules.c:661-757` | `[query] speed-check-mode` / `response-mode` | 否 |
 | 13. PTR、cache | `dns_server.c:424-435` | `[query] cache` | **是**（cache） |
 | 14. 主 CNAME 改写 | `dns_server.c:442-444` | `[query] cname` | 否（fork 子请求） |
 | 15. 上游并发查询 | `dns_server.c:447+` | `[query] server ...` 每台一条 | 汇入 answer |
@@ -257,7 +257,7 @@ IPv6 服务器会被误标为 timeout。
 | `origin` | domain | 根 |
 | `context` | GROUP | 组切换，标注 from→to；可选 |
 | `match` | 规则 walk | 汇总 actions；不作为可点击分支 |
-| `action` | 决策类 action | nameserver / speed-check / response-mode / cname |
+| `action` | 决策类 action | nameserver / speed-check-mode / response-mode / cname |
 | `answer` | 终止型应答或聚合结果 | 标注来源：address / soa / local-record / hosts / cache / upstream |
 | `server` | 实际上游查询 | 属性：role=primary/fallback、state=answered/error/timeout/cancelled |
 | `post` | ttl / ipset / nftset | 必须是 answer 的子节点 |
@@ -299,7 +299,7 @@ terminate  : 只由 role=terminal 事件置 1
 |---|---|---|
 | ADDRESS_IPV4/IPV6 | `match → address → answer → (post)` | route、server、cname、cache |
 | NAMESERVER | `match → route → server... → answer` | 终止型应答命中时出现 |
-| CHECKSPEED | `match → ... → speed-check → server...` | address/cache/hosts 应答时出现 |
+| CHECKSPEED | `match → ... → speed-check-mode → server...` | address/cache/hosts 应答时出现 |
 | RESPONSE_MODE | `match → ... → response-mode → server...` | 无上游查询时出现 |
 | IPSET / IPSET_IPV4 / IPSET_IPV6 | `answer → post ipset`（按族过滤） | SOA/TXT/SRV 应答后出现；出现在 answer 之前 |
 | NFTSET_IP / NFTSET_IP6 | `answer → post nftset`（按族过滤） | 同上 |
@@ -333,7 +333,7 @@ terminate  : 只由 role=terminal 事件置 1
 | ADDRESS v4 | `address /r-addr4.test/1.2.3.4` | match → address → answer |
 | ADDRESS v6 | `address /r-addr6.test/2001:db8::1` | match → address → answer |
 | NAMESERVER | `nameserver /r-ns.test/g8` | match → route(g8) → server → answer |
-| CHECKSPEED | `domain-rules /cdn.jsdelivr.net/ -speed-check-mode none` | match → speed-check(none) → server → answer |
+| CHECKSPEED | `domain-rules /cdn.jsdelivr.net/ -speed-check-mode none` | match → speed-check-mode(none) → server → answer |
 | IPSET dual | `ipset /www.qq.com/set-dual,set-dual6` | ... → answer → ipset×2 |
 | IPSET v4/v6 | `ipset /d/#4:set-v4`、`#6:set-v6` | answer → 对应族 ipset |
 | NFTSET v4/v6 | `nftset /d/#4:inet#filter#nft-v4` | answer → nftset |
@@ -392,7 +392,8 @@ CLI 事件列表、WebUI 执行事件和 DAG 节点同步精简：该用例从 6
   `address` / `https-record`，不再出现 `soa` 伪 action。
 - 节点第二行（detail）统一承载"实际取值/结果"，CLI 与 WebUI 使用同一字段：
   - `address` → `1.2.3.4` / `2001:db8::1` / `'#4'` / `no A (IPv6-only)` / `no AAAA (IPv4-only)`
-  - `speed-check` → `mode: none (skipped)`；`response-mode` → `mode=fastest-response`
+  - `speed-check-mode` → `none` / `ping,tcp:80`（与配置写法一致）
+  - `response-mode` → `fastest-response` / `fastest-ip` / `first-ping`
   - `https` / `srv` / `txt` → 记录内容（`target=...`、`host:port prio=...`、TXT 文本）
   - `cache` / `hosts` → `answered from cache` / `answered from hosts file`
   - 上述 `answer: ` 前缀在渲染层剥离，事件列表保留原文。

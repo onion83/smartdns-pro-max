@@ -706,20 +706,22 @@ void _dns_server_trace_query_modifiers(struct dns_request *request)
 		int active = 0;
 		int i = 0;
 
-		pos = snprintf(detail, sizeof(detail), "mode:");
+		/* The node carries the effective value of -speed-check-mode, in the
+		 * same spelling as the config line: none / ping,tcp:80 / ... */
+		detail[0] = '\0';
 		for (i = 0; i < DOMAIN_CHECK_NUM; i++) {
 			switch (check_order->orders[i].type) {
 			case DOMAIN_CHECK_ICMP:
-				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%sping", active ? "," : " ");
+				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%sping", active ? "," : "");
 				active++;
 				break;
 			case DOMAIN_CHECK_TCP:
-				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%stcp:%d", active ? "," : " ",
+				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%stcp:%d", active ? "," : "",
 								check_order->orders[i].tcp_port);
 				active++;
 				break;
 			case DOMAIN_CHECK_TCP_SYN:
-				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%stcp-syn:%d", active ? "," : " ",
+				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%stcp-syn:%d", active ? "," : "",
 								check_order->orders[i].tcp_port);
 				active++;
 				break;
@@ -731,9 +733,9 @@ void _dns_server_trace_query_modifiers(struct dns_request *request)
 			}
 		}
 		if (active == 0) {
-			snprintf(detail, sizeof(detail), "mode: none (skipped)");
+			snprintf(detail, sizeof(detail), "none");
 		}
-		rule_trace_add(request, "query", "speed-check", 0, "%s", detail);
+		rule_trace_add(request, "query", "speed-check-mode", 0, "%s", detail);
 	}
 
 	response_mode = _dns_server_get_dns_rule(request, DOMAIN_RULE_RESPONSE_MODE);
@@ -752,7 +754,7 @@ void _dns_server_trace_query_modifiers(struct dns_request *request)
 		default:
 			break;
 		}
-		rule_trace_add(request, "query", "response-mode", 0, "mode=%s", mode_name);
+		rule_trace_add(request, "query", "response-mode", 0, "%s", mode_name);
 	}
 }
 

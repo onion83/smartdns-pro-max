@@ -109,4 +109,4 @@ EXPOSE 53/udp 53/tcp 6080/tcp
 
 WORKDIR /smartdns
 
-ENTRYPOINT ["/usr/sbin/smartdns", "-f", "-c", "/etc/smartdns/smartdns.conf"]
+ENTRYPOINT ["/usr/sbin/smartdns", "-f", "-R", "-c", "/etc/smartdns/smartdns.conf"]

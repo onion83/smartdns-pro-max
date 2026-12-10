@@ -59,12 +59,23 @@ docker run -d --name smartdns-pro-max \
 
 ![Geosite data viewer](doc/smartdns-pro-max_geosite-data-viewer.png)
 
-- **Rule-chain diagnostics**: the `--check-domain-rule` CLI and the WebUI rule inspector show matched rules and actions, cache status, server groups, real per-server query results (status code / CNAME chain / IP list), and the action chain as a terminal graph or DOT. The CLI and WebUI share one real query pipeline, covering UDP / TCP / TLS / HTTPS / QUIC / HTTP3 upstreams, and results follow configuration and check flags such as `response-mode`, `--clear-cache` and `--query-all-servers`
-
-![Rule inspector](doc/smartdns-pro-max_rule-inspect.png)
 - **Online config editing**: switch between and edit multiple config files in the WebUI, effective on save. **Limited to geosite data-content changes** — other directives and config modifications still require a restart.
 
 ![Online config editing](doc/smartdns-pro-max_geosite-online-editor.png)
+
+- **Rule-chain diagnostics**: the `--check-domain-rule` CLI and the WebUI rule inspector show matched rules and actions, cache status, server groups, real per-server query results (status code / CNAME chain / IP list), and the action chain as a terminal graph or DOT. The CLI and WebUI share one real query pipeline, covering UDP / TCP / TLS / HTTPS / QUIC / HTTP3 upstreams, and results follow configuration and check flags such as `response-mode`, `--clear-cache` and `--query-all-servers`
+
+![Rule inspector](doc/smartdns-pro-max_rule-inspect.png)
+
+At execution time the rule chain is rendered as a **directed graph (DAG)**: the main path (match → `nameserver` routing → upstream `server` → `answer`) advances in execution order; post actions such as `ttl` / `ipset` / `nftset` are side branches after `answer` (dashed `side effect` edges); concurrent multi-upstream replies fan out and then merge into a single `answer`, while a `cname` sub-request starts its own subgraph. The WebUI rule inspector and the CLI share the same graph model and render identically.
+
+WebUI rule inspector — graphical DAG, with the legend-style trace events of the same query shown below:
+
+![WebUI rule-chain DAG](doc/smartdns-pro-max_rule-inspect-dag.png)
+
+CLI `--check-domain-rule` — the terminal ASCII version of the same graph, followed by a DOT output ready to feed into Graphviz:
+
+![CLI rule-chain DAG](doc/smartdns-pro-max_rule-inspect-dag-cli.png)
 
 - **Stability fixes**: several upstream crashes and race conditions fixed (TCP ping UAF, fast_ping race, geosite reload argv reordering, HTTP/2 memory safety) — details in the [Design Intent and Development History](doc/design-and-history_en.md)
 
@@ -117,9 +128,9 @@ SmartDNS also provides packaging scripts (`package/build-pkg.sh`) for LuCI, Debi
 - [Build Guide](doc/build_en.md) ([中文](doc/build.md)) — Docker image set, build steps, CI automated builds
 - [Design Intent and Development History](doc/design-and-history_en.md) ([中文](doc/design-and-history.md)) — design goals, architecture layers, major development history, and pitfalls solved in this fork
 - [Geosite Configuration Guide](doc/geosite-config_en.md) ([中文](doc/geosite-config.md)) — full syntax and parameters of `geosite-updater` / `geosite-dat` / `geosite-set` / `domain-rules`
-- [From Slot Model to Action Abstraction](doc/inspect-pro-max-design.md) (in Chinese) — where the 18 rule slots come from and where they fall short, why an action abstraction is needed, plus phase-1 trace implementation notes
-- [Rule Inspect DAG Model](doc/smartdns-rule-inspect-dag.md) (in Chinese) — semantics, execution order, dependency matrix, event contract, and acceptance matrices for the 16 actions
-- [NexT Phase 2 Plan](doc/smartdns-next-design.md) (in Chinese) — parse / match / action engines: rules compiled into execution plans, full regex matching, and compile-time geosite expansion
+- [From Slot Model to Action Abstraction](doc/inspect-pro-max-design_en.md) ([中文](doc/inspect-pro-max-design.md)) — where the 18 rule slots come from and where they fall short, why an action abstraction is needed, plus phase-1 trace implementation notes
+- [Rule Inspect DAG Model](doc/smartdns-rule-inspect-dag_en.md) ([中文](doc/smartdns-rule-inspect-dag.md)) — semantics, execution order, dependency matrix, event contract, and acceptance matrices for the 16 actions
+- [NexT Phase 2 Plan](doc/smartdns-next-design_en.md) ([中文](doc/smartdns-next-design.md)) — parse / match / action engines: rules compiled into execution plans, full regex matching, and compile-time geosite expansion
 
 ## Upstream Documentation
 

@@ -1,5 +1,7 @@
 # SmartDNS 域名规则的一点观察：从分槽模型到 action 抽象
 
+> English version: [inspect-pro-max-design_en.md](inspect-pro-max-design_en.md)
+
 ## 起因：一个不好回答的问题
 
 我在自己的 fork 里做规则检查器时，遇到一个听起来简单的问题：

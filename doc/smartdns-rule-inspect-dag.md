@@ -1,5 +1,7 @@
 # SmartDNS Rule Inspect DAG
 
+> English version: [smartdns-rule-inspect-dag_en.md](smartdns-rule-inspect-dag_en.md)
+
 > 范围：`feature/geosite` 分支上的 Inspect Pro Max（`rule_trace` + `check-domain-rule` + WebUI DAG）。
 > 目标：确认 16 个 action 的语义、执行时机与依赖关系，作为事件契约与 DAG 渲染的依据。
 

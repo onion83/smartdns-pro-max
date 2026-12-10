@@ -1,5 +1,7 @@
 # SmartDNS NexT（暂定名）二期计划：解析 / 匹配 / 动作三引擎
 
+> English version: [smartdns-next-design_en.md](smartdns-next-design_en.md)
+
 > 一期（Inspect Pro Max）用动态 trace 证明了一件事：一个请求经过域名规则后的全部行为，
 > 可以如实记录为一串按相位触发的 action——16 个 action（其中 group 是语境切换）+ name（元数据署名，不算 action）。
 > 二期的任务是把这个"事后观察到的真相"变成"事前编译好的结构"：

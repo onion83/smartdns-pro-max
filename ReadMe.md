@@ -58,12 +58,23 @@ docker run -d \
 
 ![Geosite 数据查看器](doc/smartdns-pro-max_geosite-data-viewer.png)
 
-- **规则链诊断**：`--check-domain-rule` CLI 与 WebUI 规则检查器，展示命中的规则与动作、Cache 状态、服务器组、每台服务器的真实查询结果（状态码 / CNAME 链 / IP 列表），以及终端图 / DOT 形式的动作链；CLI 与 WebUI 共用同一条真实查询管线，支持 UDP / TCP / TLS / HTTPS / QUIC / HTTP3 上游，结果随 `response-mode`、`--clear-cache`、`--query-all-servers` 等配置与检查参数变化
-
-![规则检查器](doc/smartdns-pro-max_rule-inspect.png)
 - **配置在线编辑**：WebUI 中多配置文件切换编辑，保存即时生效。**仅限于 geosite 的数据内容变更**，如果涉及到其他指令和配置修改，仍需重启。
 
 ![在线配置编辑](doc/smartdns-pro-max_geosite-online-editor.png)
+
+- **规则链诊断**：`--check-domain-rule` CLI 与 WebUI 规则检查器，展示命中的规则与动作、Cache 状态、服务器组、每台服务器的真实查询结果（状态码 / CNAME 链 / IP 列表），以及终端图 / DOT 形式的动作链；CLI 与 WebUI 共用同一条真实查询管线，支持 UDP / TCP / TLS / HTTPS / QUIC / HTTP3 上游，结果随 `response-mode`、`--clear-cache`、`--query-all-servers` 等配置与检查参数变化
+
+![规则检查器](doc/smartdns-pro-max_rule-inspect.png)
+
+规则链在执行时会被渲染成一张**有向图（DAG）**：主路径（匹配 → `nameserver` 选路 → 上游 `server` → `answer`）按执行顺序推进；`ttl` / `ipset` / `nftset` 等 post 动作是 `answer` 之后的旁支（虚线 `side effect`）；多上游并发的应答先分叉再汇入同一个 `answer`，`cname` 子请求则另起一张子图。WebUI 规则检查器与 CLI 共用同一份图模型，两侧呈现一致。
+
+WebUI 规则检查器 —— 图形化 DAG，下方并列同一查询的图例化 Trace 事件：
+
+![WebUI 规则链 DAG](doc/smartdns-pro-max_rule-inspect-dag.png)
+
+CLI `--check-domain-rule` —— 同一张图的终端 ASCII 版本，末尾附有 DOT 输出，可直接交给 Graphviz 渲染：
+
+![CLI 规则链 DAG](doc/smartdns-pro-max_rule-inspect-dag-cli.png)
 
 - **稳定性增强**：修复多处上游崩溃与竞态问题（TCP ping UAF、fast_ping 竞态、geosite reload argv 重排、HTTP/2 内存安全），详情见[设计意图与开发历史](doc/design-and-history.md)
 
@@ -115,9 +126,9 @@ SmartDNS 同样提供编译脚本（`package/build-pkg.sh`），支持 LuCI、De
 - [构建指南](doc/build.md)（[English](doc/build_en.md)） — Docker 镜像体系、构建步骤、CI 自动构建
 - [设计意图与开发历史](doc/design-and-history.md)（[English](doc/design-and-history_en.md)） — 设计目标、架构分层、主要历史修改与踩坑记录
 - [Geosite 配置说明](doc/geosite-config.md)（[English](doc/geosite-config_en.md)） — `geosite-updater` / `geosite-dat` / `geosite-set` / `domain-rules` 完整语法指令与参数说明
-- [从分槽模型到 action 抽象](doc/inspect-pro-max-design.md) — 18 个规则槽位的由来与局限、action 抽象的必要性，以及一期 trace 的实现附记
-- [规则检查 DAG 模型](doc/smartdns-rule-inspect-dag.md) — 16 个 action 的语义、执行时序、依赖矩阵、事件契约与验收矩阵
-- [NexT 二期计划](doc/smartdns-next-design.md) — 解析 / 匹配 / 动作三引擎：规则编译成执行计划、全正则匹配、geosite 编译期展开
+- [从分槽模型到 action 抽象](doc/inspect-pro-max-design.md)（[English](doc/inspect-pro-max-design_en.md)） — 18 个规则槽位的由来与局限、action 抽象的必要性，以及一期 trace 的实现附记
+- [规则检查 DAG 模型](doc/smartdns-rule-inspect-dag.md)（[English](doc/smartdns-rule-inspect-dag_en.md)） — 16 个 action 的语义、执行时序、依赖矩阵、事件契约与验收矩阵
+- [NexT 二期计划](doc/smartdns-next-design.md)（[English](doc/smartdns-next-design_en.md)） — 解析 / 匹配 / 动作三引擎：规则编译成执行计划、全正则匹配、geosite 编译期展开
 
 ## 上游使用文档
 

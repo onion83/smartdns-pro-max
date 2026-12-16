@@ -78,6 +78,58 @@ CLI `--check-domain-rule` —— 同一张图的终端 ASCII 版本，末尾附�
 
 - **稳定性增强**：修复多处上游崩溃与竞态问题（TCP ping UAF、fast_ping 竞态、geosite reload argv 重排、HTTP/2 内存安全），详情见[设计意图与开发历史](doc/design-and-history.md)
 
+---
+
+## 二进制运行（Linux）
+
+从 [GitHub Releases](https://github.com/onion83/smartdns-pro-max/releases) 下载最新 `Release-YYMMDD` 中的 tar 包：
+
+- `smartdns-ui-linux-<arch>-<libc>-<YYYYMMDD>.tar.gz` — 含 `smartdns`、`smartdns_ui.so`、`www/`、`conf/`（示例配置）
+- `smartdns-linux-<arch>-<libc>-<YYYYMMDD>.tar.gz` — 仅 `smartdns`
+
+`arch` 为 `amd64` / `arm64`；`libc` 为 `glibc`（Debian / Ubuntu / CentOS 等）或 `musl`（Alpine / OpenWrt 等）。**按目标系统 libc 选择，两者不能混用**——包内已静态链入 OpenSSL / libcurl / zlib，仅依赖系统 libc 与 `libgcc_s`。
+
+```shell
+tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz
+cd smartdns
+./smartdns -f -c conf/smartdns.conf
+```
+
+`conf/smartdns.conf`（即 `examples/conf/smartdns.conf`）默认是 Docker 路径，**启动前按本机实际情况修改**：
+
+- `data-dir`、`cache-file`：改为可写的目录 / 文件（如 `/var/lib/smartdns`、`/var/lib/smartdns/smartdns.cache`），相对路径以 `conf/` 为基准；
+- `smartdns-ui.www-root`：指向解压出的 `www` 目录（如 `../www` 或绝对路径）；
+- `plugin smartdns_ui.so`：仅按系统插件目录和 `conf/` 查找，必须改为实际路径（如 `../smartdns_ui.so` 或 `/opt/smartdns/smartdns_ui.so`）；
+- `conf/geosite.conf` 中 `geosite-updater -data-dir`：改为可写的绝对路径目录。
+
+WebUI 监听 `http://<主机IP>:6080`，默认 `admin` / `password`。
+
+---
+
+## 升级与安装方式
+
+本分支与原版 [pymumu/smartdns](https://github.com/pymumu/smartdns) 的配置和目录布局兼容。
+
+### 从原版升级（覆盖二进制）
+
+如果你已按原版方式安装，只需**用发布包中的 `smartdns` 二进制文件直接覆盖原文件**（通常为 `/usr/sbin/smartdns`）：原有配置、数据和启动方式全部沿用，无需任何迁移。需要 WebUI 时，再把 `smartdns_ui.so` 与 `www/` 放到本机，按上一节说明设置 `plugin`、`smartdns-ui.www-root` 等路径后重启即可。
+
+### Docker 升级
+
+配置与订阅数据都保存在卷中，升级镜像不会丢失。拉取最新镜像后，用首次启动时的相同参数重建容器即可：
+
+```shell
+docker pull ghcr.io/onion83/smartdns-pro-max:latest
+docker stop smartdns-pro-max && docker rm smartdns-pro-max
+# 用上面「快速体验」中相同的 docker run 命令重新创建容器
+```
+
+需要锁定版本时把 `latest` 换成对应的 `<YYMMDD>` 标签。新镜像中的示例配置不会覆盖卷中已有配置，如需取用请自行对比。
+
+### 软件包安装（deb / apk）
+
+`deb` / `apk` 等原生软件包的 CI/CD 流程尚未完成，稍后放出。在此之前，可先用**原版官方安装包**完成安装，再用本分支的二进制文件覆盖即可（需要 WebUI 时同样补上插件文件）。
+
 ## 上游核心特性
 
 以下能力继承自上游 [pymumu/smartdns](https://github.com/pymumu/smartdns)：
@@ -126,6 +178,7 @@ SmartDNS 同样提供编译脚本（`package/build-pkg.sh`），支持 LuCI、De
 - [构建指南](doc/build.md)（[English](doc/build_en.md)） — Docker 镜像体系、构建步骤、CI 自动构建
 - [设计意图与开发历史](doc/design-and-history.md)（[English](doc/design-and-history_en.md)） — 设计目标、架构分层、主要历史修改与踩坑记录
 - [Geosite 配置说明](doc/geosite-config.md)（[English](doc/geosite-config_en.md)） — `geosite-updater` / `geosite-dat` / `geosite-set` / `domain-rules` 完整语法指令与参数说明
+- [配置路径解析说明](doc/config-paths.md)（[English](doc/config-paths_en.md)） — 各配置项与命令行参数的路径解析基准、默认值；部署建议统一使用绝对路径
 - [从分槽模型到 action 抽象](doc/inspect-pro-max-design.md)（[English](doc/inspect-pro-max-design_en.md)） — 18 个规则槽位的由来与局限、action 抽象的必要性，以及一期 trace 的实现附记
 - [规则检查 DAG 模型](doc/smartdns-rule-inspect-dag.md)（[English](doc/smartdns-rule-inspect-dag_en.md)） — 16 个 action 的语义、执行时序、依赖矩阵、事件契约与验收矩阵
 - [NexT 二期计划](doc/smartdns-next-design.md)（[English](doc/smartdns-next-design_en.md)） — 解析 / 匹配 / 动作三引擎：规则编译成执行计划、全正则匹配、geosite 编译期展开

@@ -79,6 +79,58 @@ CLI `--check-domain-rule` — the terminal ASCII version of the same graph, foll
 
 - **Stability fixes**: several upstream crashes and race conditions fixed (TCP ping UAF, fast_ping race, geosite reload argv reordering, HTTP/2 memory safety) — details in the [Design Intent and Development History](doc/design-and-history_en.md)
 
+---
+
+## Binary Release (Linux)
+
+Download the latest `Release-YYMMDD` tarball from [GitHub Releases](https://github.com/onion83/smartdns-pro-max/releases):
+
+- `smartdns-ui-linux-<arch>-<libc>-<YYYYMMDD>.tar.gz` — includes `smartdns`, `smartdns_ui.so`, `www/`, `conf/` (sample configs)
+- `smartdns-linux-<arch>-<libc>-<YYYYMMDD>.tar.gz` — `smartdns` only
+
+`arch` is `amd64` / `arm64`; `libc` is `glibc` (Debian / Ubuntu / CentOS, etc.) or `musl` (Alpine / OpenWrt, etc.). **Pick the one matching the target system's libc; they are not interchangeable** — OpenSSL / libcurl / zlib are linked statically, leaving only the system libc and `libgcc_s`.
+
+```shell
+tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz
+cd smartdns
+./smartdns -f -c conf/smartdns.conf
+```
+
+`conf/smartdns.conf` (from `examples/conf/smartdns.conf`) uses Docker paths by default; **adjust before starting**:
+
+- `data-dir`, `cache-file`: point to writable local paths (e.g. `/var/lib/smartdns`, `/var/lib/smartdns/smartdns.cache`); relative paths resolve against `conf/`;
+- `smartdns-ui.www-root`: point to the extracted `www` directory (e.g. `../www` or an absolute path);
+- `plugin smartdns_ui.so`: bare names are only looked up in system plugin directories and `conf/`, so change it to the real path (e.g. `../smartdns_ui.so` or `/opt/smartdns/smartdns_ui.so`);
+- `geosite-updater -data-dir` in `conf/geosite.conf`: change to a writable absolute directory.
+
+The WebUI listens on `http://<host-ip>:6080`, default `admin` / `password`.
+
+---
+
+## Upgrading & Installation Options
+
+This fork is compatible with upstream [pymumu/smartdns](https://github.com/pymumu/smartdns) configs and directory layout.
+
+### Upgrading from Upstream (Overwrite the Binary)
+
+If you already installed the upstream version, just **overwrite the original binary with `smartdns` from the release tarball** (usually `/usr/sbin/smartdns`) — your config, data and startup setup are all reused as-is, with no migration. To use the WebUI, also place `smartdns_ui.so` and `www/` on the host, set `plugin`, `smartdns-ui.www-root` and the other paths as described above, then restart.
+
+### Docker Upgrade
+
+Configs and subscription data live in volumes, so upgrading the image never loses them. Pull the latest image and recreate the container with the same options as the first launch:
+
+```shell
+docker pull ghcr.io/onion83/smartdns-pro-max:latest
+docker stop smartdns-pro-max && docker rm smartdns-pro-max
+# Recreate the container with the same docker run command as in "Quick Start" above
+```
+
+To pin a version, replace `latest` with the corresponding `<YYMMDD>` tag. New sample configs in the image never overwrite existing ones in the volume — diff manually if you want them.
+
+### Package Install (deb / apk)
+
+Native `deb` / `apk` packages are not out yet — their CI/CD pipeline is still in progress and will be released soon. In the meantime, install via the **official upstream package** first, then overwrite with this fork's binaries (add the plugin files as well if you want the WebUI).
+
 ## Upstream Core Features
 
 The following capabilities are inherited from upstream [pymumu/smartdns](https://github.com/pymumu/smartdns):
@@ -128,6 +180,7 @@ SmartDNS also provides packaging scripts (`package/build-pkg.sh`) for LuCI, Debi
 - [Build Guide](doc/build_en.md) ([中文](doc/build.md)) — Docker image set, build steps, CI automated builds
 - [Design Intent and Development History](doc/design-and-history_en.md) ([中文](doc/design-and-history.md)) — design goals, architecture layers, major development history, and pitfalls solved in this fork
 - [Geosite Configuration Guide](doc/geosite-config_en.md) ([中文](doc/geosite-config.md)) — full syntax and parameters of `geosite-updater` / `geosite-dat` / `geosite-set` / `domain-rules`
+- [Config Path Resolution](doc/config-paths_en.md) ([中文](doc/config-paths.md)) — path-resolution bases and defaults for config directives and CLI arguments; prefer absolute paths in deployments
 - [From Slot Model to Action Abstraction](doc/inspect-pro-max-design_en.md) ([中文](doc/inspect-pro-max-design.md)) — where the 18 rule slots come from and where they fall short, why an action abstraction is needed, plus phase-1 trace implementation notes
 - [Rule Inspect DAG Model](doc/smartdns-rule-inspect-dag_en.md) ([中文](doc/smartdns-rule-inspect-dag.md)) — semantics, execution order, dependency matrix, event contract, and acceptance matrices for the 16 actions
 - [NexT Phase 2 Plan](doc/smartdns-next-design_en.md) ([中文](doc/smartdns-next-design.md)) — parse / match / action engines: rules compiled into execution plans, full regex matching, and compile-time geosite expansion

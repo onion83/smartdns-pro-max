@@ -2,6 +2,93 @@
 
 > SmartDNS Pro Max（`feature/geosite` 分支）变更记录。按日期倒序排列。
 
+## 2026-12-17：修复 geosite-set flag 规则失效 + 合并上游修复分支
+
+### 修复 geosite-set flag 类规则静默失效
+
+- `_config_domain_rule_flag_set()` 原先仅识别 `domain-set:` 前缀，导致经 `geosite-set:` 引用的
+  `address #` / `#4` / `#6`、`--no-cache`、`--dualstack-ip-selection` 等 flag 类规则被当作普通域名
+  插入 ART 树，规则看似命中但不产生实际效果；改为使用 `_domain_get_set_name()`，与 address /
+  nameserver 等普通规则路径一致。
+- 实测确认：`geosite-set:` 的 `#`、`#4`、`#6` 三种写法修复前均放过上游应答，修复后均正确返回
+  SOA / NXDOMAIN；direct 写法和非 flag 的 `geosite-set:` address 规则行为不变。该问题是 geosite
+  基线遗留缺口，非本次上游合并引入。
+
+### 文档修正
+
+- `doc/geosite-config{,_en}.md`：geosite 文件列表的包含匹配示例由 `+example.com` 修正为
+  `+.example.com`；实测裸 `+` 写法不命中，只有带点的 `+.` 前缀会按后缀匹配自身及所有子域名。
+
+### 合并 `merge/upstream-fixes-20261217`
+
+- 合入 14 个提交；相对前一 HEAD 的实际源码差异仅 `src/dns_client/client_https.c` 与
+  `src/dns_server/context.c`，无冲突。
+- DoH 客户端：限制包拷贝长度，修正 `inpacket_maxlen` 的 `sizeof` 误用。
+- fast-ping：校验每主机 epoll 事件是否仍属于当前地址映射，避免陈旧事件被误处理。
+- 其余 12 个提交已随此前的 `origin/master` 合并纳入，本次无新增差异。
+
+## 2026-12-16：安装/升级文档 + 配置路径说明 + 上游安全加固 + WebUI 窄屏修复
+
+### README 安装与升级章节
+
+- 新增「二进制运行（Linux）」：GitHub Releases 的 UI / plain 两种 tar 包命名、`arch`（amd64/arm64）与
+  `libc`（glibc/musl）区别（两者不可混用）、依赖静态链入情况，以及解压后 `conf/` 中需按本机修改的路径项。
+- 新增「升级与安装方式」三小节：**原版覆盖升级**（直接用发布包二进制覆盖 `/usr/sbin/smartdns`，配置/数据
+  沿用）、**Docker 升级**（卷内配置与订阅数据保留，`docker pull` 后用原参数重建容器）、**软件包安装**
+  （deb/apk 的 CI/CD 尚未完成，先用官方包安装再覆盖）。
+- 章节顺序调整：`特色功能` 提前到安装章节之前，先展示亮点、减轻首页阅读负担。中英文同步。
+
+### 配置路径说明文档
+
+- 新增 `doc/config-paths{,_en}.md`：系统梳理各配置项与命令行参数的路径解析基准（启动 cwd、主配置目录、
+  运行期 cwd、插件目录搜索）与默认值。结论：**路径基准不统一**，部署建议一律写绝对路径。
+- 两份 README 文档列表加入互链；`examples/conf` 中为需要改绝对路径的指令补注释。
+
+### 合并上游 `origin/master`（12 个提交，安全 / 健壮性加固）
+
+- DNS 解码：拒绝域名标签内的 NUL 字节；SVCB/HTTPS 记录解码校验返回值与边界。
+- DNS 服务器：`ip6.arpa` PTR 十六进制位校验；HTTPS 应答预留头部空间、校验 ALPN/PORT svcparam 长度；
+  EDNS TCP_KEEPALIVE 超时钳制到 `tcp_idle_time`。
+- HTTP/2 与 HPACK：SETTINGS 帧限速、跳过无效窗口更新、解码头部列表大小/数量限制、Huffman 解码优化与
+  拒绝流洪泛限制、待发送/接收缓冲上限与停顿超时。
+- TLS：启用 session cache、限制 in-flight 握手。
+- 插件：修复 rustls `ServerConfig::builder` 弃用警告。
+- ort 策略自动合并，无冲突。
+
+### WebUI 前端（`smartdns-webui` 仓库）
+
+- 规则检查器 / Geosite 维护页窄屏布局：搜索栏、文件工具栏改为响应式换行，避免窄屏下
+  「清除缓存」「查询所有服务器」「数据更新」控件被挤出视口。
+- 远程 / 本地标签可点击复制原始地址，提示文案改为「原始地址已复制」（新增独立 i18n key，不复用全局
+  `Copied!`）；窄屏隐藏长链接文字。
+
+## 2026-12-10：设计文档英译 + DAG 截图 + 首页特性重排
+
+- 设计文档补齐英文版（`doc/*_en.md`），新增规则链 DAG 截图。
+- README 首页特性重排，中英文互链与措辞同步。
+
+## 2026-12-09：规则检查器统一走真实查询管线 + 追踪 DAG
+
+- **重构**：`--check-domain-rule` 删除手写 UDP 探测分支（约 590 行），改为与 WebUI 共用
+  `dns_server_trace_domain()` 真实查询管线——规则匹配、缓存、fallback、speed-check、response-mode 与所有
+  上游协议（UDP/TCP/TLS/HTTPS/QUIC/HTTP3）行为与守护进程一致。CLI 的 `--check-domain-rule` 与
+  `--trace-domain-rule` 合并为一条命令。
+- 逐服务器结果不再携带 `ms`（异步管线不提供逐服务器 RTT）；缓存命中显示 `[cache]`，全超时显示
+  `[无上游应答]`；trace 链补充 `speed_check_enabled` / `cache_ttl`。
+- **追踪 DAG**：按显式 role/parent/state 构建有向图；并发分叉保留迟到应答、post 事件按集合合并、match
+  summary 去重、SOA 节点按配置指令命名、展示 speed-check/response-mode 值、DOT 保留完整标签、并发上游
+  改用垂直布局。
+- QUIC / HTTP3 验证：UDP/TCP/TLS/HTTPS/QUIC/HTTP3 各配一个上游逐一实测，均返回逐服务器结果；记录
+  DoQ（`quic://94.140.14.14 -host-name dns.adguard-dns.com`）与 H3
+  （`server-h3 https://223.5.5.5/dns-query -host-name dns.alidns.com`）依赖 QUIC-capable OpenSSL 的要点。
+- 追踪查询禁用 dualstack 选路、退出 SIGSEGV 修复、完整字段集返回；新增主定时器与周期调度分析文档。
+
+## 2026-12-05：追踪查询能力补齐
+
+- traced queries 恢复逐服务器查询结果、非 IP 记录类型捕获 rdata、上报缓存命中状态。
+- `clear_cache` / `query_all_servers` 在追踪查询中生效；`--trace-domain-rule` 不再绑定监听端口。
+- 移除 WebUI API 中失效的静态解析路径。
+
 ## 2026-12-03：GHCR 包名改为 `smartdns-pro-max`
 
 - Docker 镜像发布路径从 `ghcr.io/onion83/smartdns` 改为

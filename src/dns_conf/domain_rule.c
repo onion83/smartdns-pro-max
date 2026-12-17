@@ -797,12 +797,12 @@ int _config_domain_rule_flag_set(const char *domain, unsigned int flag, unsigned
 	int sub_rule_only = 0;
 	int root_rule_only = 0;
 
-	if (strncmp(domain, "domain-set:", sizeof("domain-set:") - 1) == 0) {
+	const char *set_name = _domain_get_set_name(domain);
+	if (set_name != NULL) {
 		struct dns_set_rule_flags_callback_args args;
 		args.flags = flag;
 		args.is_clear_flag = is_clear;
-		return _config_domain_rule_set_each(domain + sizeof("domain-set:") - 1, _config_domain_rule_flag_callback,
-											&args);
+		return _config_domain_rule_set_each(set_name, _config_domain_rule_flag_callback, &args);
 	}
 
 	if (_config_setup_domain_key(domain, domain_key, sizeof(domain_key), &len, &root_rule_only, &sub_rule_only) != 0) {

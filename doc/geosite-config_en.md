@@ -122,7 +122,7 @@ One domain per line, with the following formats supported:
 # Comment line
 *.google.com          # Wildcard match
 .example.com          # Suffix match (equivalent to *.example.com + example.com)
-+example.com          # Include match (matches itself and all subdomains)
++.example.com         # Include match (matches itself and all subdomains)
 google.com            # Exact match
 xn--nxasmq6b.com      # Punycode domain (auto-converted from UTF-8)
 ```

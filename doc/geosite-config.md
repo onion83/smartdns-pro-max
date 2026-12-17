@@ -120,7 +120,7 @@ URL 源的本地缓存文件自动存放在 data-dir 下，命名格式为 `{域
 # 注释行
 *.google.com          # 通配符匹配
 .example.com          # 后缀匹配（等价于 *.example.com + example.com）
-+example.com          # 包含匹配（匹配自身及所有子域名）
++.example.com         # 包含匹配（匹配自身及所有子域名）
 google.com            # 精确匹配
 xn--nxasmq6b.com      # Punycode 域名（自动从 UTF-8 转换）
 ```

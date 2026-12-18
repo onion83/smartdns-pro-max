@@ -23,6 +23,8 @@ use crate::utils;
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::sync::Mutex;
 use std::vec;
 
@@ -30,8 +32,24 @@ use chrono::Local;
 use rusqlite::Transaction;
 use rusqlite::{Connection, OpenFlags, Result};
 
+const SETTINGS_DB_FILE_NAME: &str = "smartdns.db";
+const MEMORY_LOG_PATH: &str = "file:smartdns-log?mode=memory&cache=shared";
+const LOG_TABLES: [&str; 7] = [
+    "domain",
+    "domain_hourly_count",
+    "domain_daily_count",
+    "top_domain_list",
+    "top_client_list",
+    "client",
+    "status_data",
+];
+
+/// The query log is in the main database of the connection and the settings
+/// (`config`) are attached as `settings`. One connection and one lock serve
+/// both files, so a log in memory cannot deadlock against the settings.
 pub struct DB {
     conn: Mutex<Option<Connection>>,
+    log_path: Mutex<String>,
     version: i32,
     query_plan: bool,
 }
@@ -62,6 +80,18 @@ pub struct DomainQueryCount {
 }
 
 #[derive(Debug, Clone)]
+pub struct DomainGroupQueryCount {
+    pub group: String,
+    pub query_count: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct DomainTypeQueryCount {
+    pub domain_type: u32,
+    pub query_count: u32,
+}
+
+#[derive(Debug, Clone)]
 pub struct HourlyQueryCountItem {
     pub hour: String,
     pub query_count: u32,
@@ -71,6 +101,42 @@ pub struct HourlyQueryCountItem {
 pub struct HourlyQueryCount {
     pub query_timestamp: u64,
     pub hourly_query_count: Vec<HourlyQueryCountItem>,
+}
+
+/// One server group's median query latency series over the recent 8 hours.
+#[derive(Debug, Clone)]
+pub struct QueryLatencySeries {
+    pub group: String,
+    /// Median query_time (ms) per hour, aligned with `hours`; None means no data.
+    pub median_latency: Vec<Option<f64>>,
+    /// Query count per hour (bubble size), aligned with `hours`; None means no data.
+    pub query_count: Vec<Option<u64>>,
+}
+
+/// Recent-8-hour DNS query latency (median) grouped by server group.
+#[derive(Debug, Clone)]
+pub struct HourlyQueryLatency {
+    pub query_timestamp: u64,
+    /// Hour bucket labels in local time, oldest first (8 entries).
+    pub hours: Vec<String>,
+    pub series: Vec<QueryLatencySeries>,
+}
+
+/// One DNS reply code's per-hour query counts over the recent 8 hours.
+#[derive(Debug, Clone)]
+pub struct ReplyCodeSeries {
+    pub reply_code: u32,
+    /// Query count per hour, aligned with `hours`.
+    pub counts: Vec<u64>,
+}
+
+/// Recent-8-hour DNS reply code distribution for a stacked bar chart.
+#[derive(Debug, Clone)]
+pub struct HourlyReplyCodeStats {
+    pub query_timestamp: u64,
+    /// Hour bucket labels in local time, oldest first (8 entries).
+    pub hours: Vec<String>,
+    pub series: Vec<ReplyCodeSeries>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +149,84 @@ pub struct DailyQueryCountItem {
 pub struct DailyQueryCount {
     pub query_timestamp: u64,
     pub daily_query_count: Vec<DailyQueryCountItem>,
+}
+
+/// Database maintenance summary: on-disk path/size and query-log record count.
+#[derive(Debug, Clone)]
+pub struct DatabaseInfo {
+    pub db_path: String,
+    pub db_size: u64,
+    pub record_count: u64,
+}
+
+/// Result of exporting a database backup file.
+#[derive(Debug, Clone)]
+pub struct DatabaseBackupResult {
+    pub file_path: String,
+    pub file_size: u64,
+}
+
+/// A backup file listed in the data directory.
+#[derive(Debug, Clone)]
+pub struct DatabaseBackupFile {
+    pub file_name: String,
+    pub file_size: u64,
+}
+
+/// Check whether a file name follows the backup naming format:
+/// backup-YYYYMMDDHHMM.db (optionally with a numeric _N suffix on collisions).
+pub fn is_database_backup_file_name(file_name: &str) -> bool {
+    if file_name.len() > 64 {
+        return false;
+    }
+
+    let rest = match file_name
+        .strip_prefix("backup-")
+        .and_then(|s| s.strip_suffix(".db"))
+    {
+        Some(v) => v,
+        None => return false,
+    };
+
+    let base = match rest.split_once('_') {
+        Some((base, suffix)) => {
+            if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            base
+        }
+        None => rest,
+    };
+
+    base.len() == 12 && base.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Counts of records removed by a retention cleanup.
+#[derive(Debug, Clone)]
+pub struct DatabaseCleanupResult {
+    pub deleted_total_count: u64,
+    pub deleted_domain_count: u64,
+    pub deleted_hourly_count: u64,
+    pub deleted_daily_count: u64,
+}
+
+/// Result of compacting the database and reclaiming free pages.
+#[derive(Debug, Clone)]
+pub struct DatabaseVacuumResult {
+    pub size_before: u64,
+    pub size_after: u64,
+    pub reclaimed: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DatabaseRecalculateResult {
+    pub total_query_count: u64,
+    pub blocked_query_count: u64,
+    pub failed_query_count: u64,
+    pub hourly_bucket_count: u64,
+    pub daily_bucket_count: u64,
+    pub top_domain_count: u64,
+    pub top_client_count: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -204,10 +348,47 @@ impl DomainListGetParam {
     }
 }
 
+fn remove_sidecars(path: &str) -> std::io::Result<()> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        match fs::remove_file(format!("{path}{suffix}")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn sync_dir(path: &str) {
+    if let Some(dir) = Path::new(path).parent() {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
+    }
+}
+
+/// True when the file still has query log rows: it is an old single file.
+fn has_logs(path: &str) -> bool {
+    let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE) else {
+        return false;
+    };
+    LOG_TABLES.iter().any(|table| {
+        conn.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false)
+    })
+}
+
 impl DB {
     pub fn new() -> Self {
         DB {
             conn: Mutex::new(None),
+            log_path: Mutex::new(String::new()),
             version: 10000, /* x: major version, xx: minor version, xx: patch version */
             query_plan: std::env::var("SMARTDNS_DEBUG_SQL").is_ok(),
         }
@@ -351,45 +532,103 @@ impl DB {
         Ok(())
     }
 
-    pub fn open(&self, path: &str) -> Result<(), Box<dyn Error>> {
-        let ruconn: std::result::Result<Connection, rusqlite::Error> =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE);
+    /// Opens the settings file `settings_path` (`config`, small, on flash) and
+    /// the log file `log_path`. Both have the complete schema, so an older
+    /// release can use `smartdns.db` alone: the log tables of the settings
+    /// file stay empty and all log writes go to the log file.
+    pub fn open(&self, settings_path: &str, log_path: &str) -> Result<(), Box<dyn Error>> {
+        self.apply_system_backup(settings_path);
+        self.split_old_file(settings_path, log_path)?;
+        drop(self.open_file(settings_path)?);
+
         let mut conn = self.conn.lock().unwrap();
-        if let Err(_) = ruconn {
-            let ruconn = Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-            )?;
+        let log_conn = self.open_log(log_path);
+        log_conn.execute("ATTACH DATABASE ?1 AS settings", [settings_path])?;
+        log_conn.query_row("PRAGMA settings.journal_mode = DELETE", [], |_| Ok(()))?;
+        log_conn.execute_batch("PRAGMA settings.synchronous = NORMAL")?;
+        *conn = Some(log_conn);
+        Ok(())
+    }
 
-            let ret = self.init_db(&ruconn);
-            if let Err(e) = ret {
-                _ = ruconn.close();
-                fs::remove_file(path)?;
-                return Err(e);
-            }
-
-            *conn = Some(ruconn);
-        } else {
-            *conn = Some(ruconn.unwrap());
+    fn open_file(&self, path: &str) -> Result<Connection, Box<dyn Error>> {
+        if let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE) {
+            return Ok(conn);
         }
 
-        conn.as_ref()
-            .unwrap()
-            .execute("PRAGMA synchronous = OFF", [])?;
-        conn.as_ref()
-            .unwrap()
-            .execute("PRAGMA page_size  = 4096", [])?;
-        conn.as_ref()
-            .unwrap()
-            .execute("PRAGMA cache_size = -8192", [])?;
-        conn.as_ref()
-            .unwrap()
-            .execute("PRAGMA temp_store = MEMORY", [])?;
+        // only the owner may read the files: password hashes, the query log
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path);
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )?;
+        if let Err(e) = self.init_db(&conn) {
+            _ = conn.close();
+            fs::remove_file(path)?;
+            return Err(e);
+        }
+        Ok(conn)
+    }
+
+    /// A log file that is damaged or cannot be written is replaced, and when
+    /// that fails too the log lives in memory: the service must still start.
+    fn open_log(&self, path: &str) -> Connection {
+        if let Some(dir) = Path::new(path).parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+
+        for _ in 0..2 {
+            match self.open_log_file(path) {
+                Ok(conn) => {
+                    *self.log_path.lock().unwrap() = path.to_string();
+                    return conn;
+                }
+                Err(e) => {
+                    dns_log!(LogLevel::WARN, "log db {} is unusable: {}", path, e);
+                    let _ = fs::remove_file(path);
+                    let _ = remove_sidecars(path);
+                }
+            }
+        }
+
+        dns_log!(LogLevel::WARN, "keep the query log in memory");
+        *self.log_path.lock().unwrap() = MEMORY_LOG_PATH.to_string();
+        let conn = Connection::open_with_flags(
+            MEMORY_LOG_PATH,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_SHARED_CACHE,
+        )
+        .expect("open memory db");
+        self.init_db(&conn).expect("init memory db");
+        let _ = conn.execute_batch(
+            "PRAGMA synchronous = OFF; PRAGMA cache_size = -8192; PRAGMA temp_store = MEMORY",
+        );
+        conn
+    }
+
+    fn open_log_file(&self, path: &str) -> Result<Connection, Box<dyn Error>> {
+        let conn = self.open_file(path)?;
+        conn.execute_batch("BEGIN IMMEDIATE; COMMIT")?;
+        conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
+
+        // The settings were copied out of an old single file before it became
+        // the log file, and they must not stay in it.
+        conn.execute_batch("PRAGMA secure_delete = ON")?;
+        let deleted = conn.execute("DELETE FROM config", [])?;
+        conn.execute_batch("PRAGMA secure_delete = OFF")?;
+
+        conn.execute("PRAGMA synchronous = OFF", [])?;
+        conn.execute("PRAGMA page_size  = 4096", [])?;
+        conn.execute("PRAGMA cache_size = -8192", [])?;
+        conn.execute("PRAGMA temp_store = MEMORY", [])?;
 
         let current_auto_vacuum: i32 =
-            conn.as_ref()
-                .unwrap()
-                .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
+            conn.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
         dns_log!(
             LogLevel::DEBUG,
             "Current auto_vacuum: {}",
@@ -397,18 +636,145 @@ impl DB {
         );
         if current_auto_vacuum != 2 {
             dns_log!(LogLevel::INFO, "Set auto_vacuum to INCREMENTAL");
-            conn.as_ref()
-                .unwrap()
-                .execute("PRAGMA auto_vacuum = INCREMENTAL", [])?;
-            conn.as_ref().unwrap().execute("VACUUM", [])?;
+            conn.execute("PRAGMA auto_vacuum = INCREMENTAL", [])?;
+            conn.execute("VACUUM", [])?;
         }
 
-        conn.as_ref()
-            .unwrap()
-            .query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-        conn.as_ref()
-            .unwrap()
-            .query_row("PRAGMA wal_autocheckpoint = 1000", [], |_| Ok(()))?;
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        conn.query_row("PRAGMA wal_autocheckpoint = 1000", [], |_| Ok(()))?;
+        if deleted > 0 {
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        Ok(conn)
+    }
+
+    pub fn log_in_memory(&self) -> bool {
+        *self.log_path.lock().unwrap() == MEMORY_LOG_PATH
+    }
+
+    /// An old single file holds the settings and the log. The settings are
+    /// copied to `smartdns.db.new`, the old file becomes the log file, and
+    /// `smartdns.db.new` becomes `smartdns.db`. The next start finishes
+    /// whatever a power cut interrupted: the copy is rebuilt while the old
+    /// file exists, and renamed once it is gone. The settings left in the log
+    /// file are removed when it is opened.
+    ///
+    /// The old file is `smartdns.db` when it holds a log, or the one in the
+    /// log directory when there is no settings file yet (the old OpenWrt
+    /// default is in RAM; only the settings go to flash).
+    fn split_old_file(&self, settings_path: &str, log_path: &str) -> Result<(), Box<dyn Error>> {
+        let new_path = format!("{settings_path}.new");
+        let old_in_log_dir = Path::new(log_path).with_file_name(SETTINGS_DB_FILE_NAME);
+        let old = if Path::new(settings_path).exists() {
+            has_logs(settings_path).then(|| settings_path.to_string())
+        } else if old_in_log_dir != Path::new(settings_path) && old_in_log_dir.exists() {
+            Some(old_in_log_dir.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+
+        if let Some(old) = old {
+            self.copy_settings(&old, &new_path)?;
+            if Path::new(log_path).exists() {
+                fs::remove_file(&old)?;
+            } else {
+                remove_sidecars(log_path)?;
+                // another disk: the old log is dropped
+                fs::rename(&old, log_path).or_else(|_| fs::remove_file(&old))?;
+            }
+            remove_sidecars(&old)?;
+            sync_dir(log_path);
+        } else if Path::new(settings_path).exists() || !Path::new(&new_path).exists() {
+            return Ok(());
+        }
+
+        remove_sidecars(settings_path)?;
+        fs::rename(&new_path, settings_path)?;
+        sync_dir(settings_path);
+        Ok(())
+    }
+
+    /// Makes `dest` a database like the one the first start creates, with the
+    /// settings of `src`, in one transaction.
+    fn copy_settings(&self, src: &str, dest: &str) -> Result<(), Box<dyn Error>> {
+        remove_sidecars(dest)?;
+        let _ = fs::remove_file(dest);
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dest);
+        let mut conn = Connection::open(dest)?;
+        conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
+        conn.execute_batch("PRAGMA synchronous = FULL")?;
+        conn.execute("ATTACH DATABASE ?1 AS old", [src])?;
+        let tx = conn.transaction()?;
+        self.init_db(&tx)?;
+        tx.execute(
+            "INSERT INTO main.config SELECT key, value FROM old.config",
+            [],
+        )?;
+        tx.commit()?;
+        // closing the old file empties its WAL, which does not move with the file
+        conn.execute_batch("DETACH DATABASE old")?;
+        drop(conn);
+        fs::File::open(dest)?.sync_all()?;
+        sync_dir(dest);
+        Ok(())
+    }
+
+    /// `smartdns.db.system-backup` is the copy of the settings the system
+    /// backup (sysupgrade) took. It replaces the database when it is usable,
+    /// is a leftover when the mark `.local` exists, and is set aside as
+    /// `.unusable` otherwise. A failure never stops the start.
+    fn apply_system_backup(&self, settings_path: &str) {
+        let copy = format!("{settings_path}.system-backup");
+        let mark = format!("{copy}.local");
+        if !Path::new(&copy).exists() {
+            let _ = fs::remove_file(&mark);
+            return;
+        }
+        if Path::new(&mark).exists() {
+            let _ = fs::remove_file(&copy);
+            let _ = fs::remove_file(&mark);
+            return;
+        }
+
+        if let Err(e) = self.restore_system_copy(settings_path, &copy) {
+            let unusable = format!("{copy}.unusable");
+            let _ = fs::rename(&copy, &unusable);
+            sync_dir(settings_path);
+            dns_log!(
+                LogLevel::ERROR,
+                "the system backup cannot be restored ({}), it is kept as {} and the current database stays",
+                e,
+                unusable
+            );
+        }
+    }
+
+    fn restore_system_copy(&self, live: &str, copy: &str) -> Result<(), Box<dyn Error>> {
+        {
+            let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let status: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+            if status != "ok" {
+                return Err(format!("the copy is damaged: {status}").into());
+            }
+            // only this schema: there is no conversion from another one
+            let version: i32 =
+                conn.query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                    row.get(0)
+                })?;
+            if version != self.version {
+                return Err(format!("schema {version}, expected {}", self.version).into());
+            }
+            conn.query_row("SELECT COUNT(*) FROM config", [], |_| Ok(()))?;
+        }
+
+        fs::set_permissions(copy, fs::Permissions::from_mode(0o600))?;
+        remove_sidecars(live)?;
+        fs::rename(copy, live)?;
+        sync_dir(live);
         Ok(())
     }
 
@@ -448,7 +814,7 @@ impl DB {
 
         let conn = conn.as_ref().unwrap();
         let mut stmt =
-            conn.prepare("INSERT OR REPLACE INTO config (key, value) VALUES (?1, ?2)")?;
+            conn.prepare("INSERT OR REPLACE INTO settings.config (key, value) VALUES (?1, ?2)")?;
         let ret = stmt.execute(&[&key, &value]);
 
         if let Err(e) = ret {
@@ -466,7 +832,9 @@ impl DB {
         }
 
         let conn = conn.as_ref().unwrap();
-        let mut stmt = conn.prepare("SELECT key, value FROM config").unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings.config")
+            .unwrap();
 
         let rows = stmt.query_map([], |row| {
             let key: String = row.get(0)?;
@@ -573,7 +941,7 @@ impl DB {
 
         let conn = conn.as_ref().unwrap();
         let mut stmt = conn
-            .prepare("SELECT value FROM config WHERE key = ?")
+            .prepare("SELECT value FROM settings.config WHERE key = ?")
             .unwrap();
         let rows = stmt.query_map(&[&key], |row| Ok(row.get(0)?));
 
@@ -696,33 +1064,30 @@ impl DB {
     }
 
     pub fn get_db_file_path(&self) -> Option<String> {
-        let conn = self.conn.lock().unwrap();
-        if conn.is_none() {
-            return None;
-        }
-
-        let conn = conn.as_ref().unwrap();
-        conn.path().map(|v| v.to_string())
+        self.conn.lock().unwrap().as_ref()?;
+        Some(self.log_path.lock().unwrap().clone())
     }
 
     pub fn get_readonly_conn(&self) -> Option<Connection> {
-        let conn = self.conn.lock().unwrap();
-        if conn.is_none() {
-            return None;
+        let path = self.get_db_file_path()?;
+        if path == MEMORY_LOG_PATH {
+            // readers of a shared memory database must not wait for the writer's table locks
+            let conn = Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_URI
+                    | OpenFlags::SQLITE_OPEN_SHARED_CACHE,
+            )
+            .ok()?;
+            conn.execute_batch("PRAGMA read_uncommitted = 1").ok()?;
+            return Some(conn);
         }
 
-        let conn = conn.as_ref().unwrap();
-
-        let read_conn = Connection::open_with_flags(
-            conn.path().unwrap(),
+        Connection::open_with_flags(
+            path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        );
-
-        if let Err(_) = read_conn {
-            return None;
-        }
-
-        Some(read_conn.unwrap())
+        )
+        .ok()
     }
 
     /// # Returns
@@ -738,13 +1103,19 @@ impl DB {
         let mut is_cursor_prev = false;
         let param = match param {
             Some(v) => v,
-            None => return Ok((String::new(), String::new(), Vec::new())),
+            None => {
+                return Ok((
+                    " WHERE timestamp <= ?".to_string(),
+                    String::new(),
+                    vec![smartdns::get_utc_time_ms().to_string()],
+                ))
+            }
         };
         let mut order_timestamp_first = true;
         let mut cusor_with_timestamp = false;
 
-        let mut sql_where = Vec::new();
-        let mut sql_param: Vec<String> = Vec::new();
+        let mut sql_where = vec!["timestamp <= ?".to_string()];
+        let mut sql_param = vec![smartdns::get_utc_time_ms().to_string()];
         let mut sql_order = String::new();
 
         if let Some(v) = &param.id {
@@ -807,7 +1178,7 @@ impl DB {
         if let Some(v) = &param.domain_type {
             let mode = param.domain_type_filter_mode.as_deref().unwrap_or("equals").to_lowercase();
             let op = match mode.as_str() {
-                "notequals" => "<>",
+                "notequal" | "notequals" => "<>",
                 "equals" => "=",
                 _ => return Err("domain_type_filter_mode param error".into()),
             };
@@ -825,12 +1196,17 @@ impl DB {
         if let Some(v) = &param.domain_group {
             let mode = param.domain_group_filter_mode.as_deref().unwrap_or("equals").to_lowercase();
             let op = match mode.as_str() {
-                "notequals" => "<>",
+                "notequal" | "notequals" => "<>",
                 "equals" => "=",
                 _ => return Err("domain_group_filter_mode param error".into()),
             };
             if v == "default" {
-                sql_where.push(format!("domain_group {} ''", op));
+                let filter = if op == "=" {
+                    "domain_group IN ('', 'default')"
+                } else {
+                    "domain_group NOT IN ('', 'default')"
+                };
+                sql_where.push(filter.to_string());
             } else {
                 sql_where.push(format!("domain_group {} ?", op));
                 sql_param.push(v.clone());
@@ -946,11 +1322,7 @@ impl DB {
             }
         }
 
-        let sql_where = if sql_where.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", sql_where.join(" AND "))
-        };
+        let sql_where = format!(" WHERE {}", sql_where.join(" AND "));
 
         Ok((sql_where, sql_order, sql_param))
     }
@@ -971,7 +1343,10 @@ impl DB {
             sql_param.append(&mut ret_sql_param);
         }
 
-        let mut stmt = conn.prepare(sql.as_str()).unwrap();
+        let mut stmt = match conn.prepare(sql.as_str()) {
+            Ok(stmt) => stmt,
+            Err(_) => return 0,
+        };
         let rows = stmt.query_map(rusqlite::params_from_iter(sql_param), |row| Ok(row.get(0)?));
 
         if let Ok(rows) = rows {
@@ -1265,6 +1640,208 @@ impl DB {
         })
     }
 
+    /// Compute per-hour, per-server-group median DNS query latency (query_time in ms)
+    /// over the most recent 8 hour buckets, anchored at the newest record in `domain`.
+    pub fn get_hourly_query_latency(&self) -> Result<HourlyQueryLatency, Box<dyn Error>> {
+        let conn = self.get_readonly_conn();
+        if conn.as_ref().is_none() {
+            return Err("db is not open".into());
+        }
+        let conn = conn.as_ref().unwrap();
+
+        let query_start = std::time::Instant::now();
+        let sql = "WITH anchor AS ( \
+                        SELECT (MAX(timestamp) / 1000) AS ts FROM domain \
+                    ), \
+                    anchor_hour AS ( \
+                        SELECT (ts / 3600) * 3600 AS h FROM anchor \
+                    ), \
+                    hours(hour_ts, hour_label, n) AS ( \
+                        SELECT h, strftime('%Y-%m-%d %H:00:00', h, 'unixepoch', 'localtime'), 0 FROM anchor_hour \
+                        UNION ALL \
+                        SELECT hour_ts - 3600, strftime('%Y-%m-%d %H:00:00', hour_ts - 3600, 'unixepoch', 'localtime'), n + 1 \
+                        FROM hours WHERE n < 7 \
+                    ), \
+                    ranked AS ( \
+                        SELECT \
+                            (CAST(timestamp / 1000 AS INTEGER) / 3600) * 3600 AS hour_ts, \
+                            CASE WHEN domain_group = '' THEN 'default' ELSE domain_group END AS group_name, \
+                            query_time, \
+                            ROW_NUMBER() OVER ( \
+                                PARTITION BY (CAST(timestamp / 1000 AS INTEGER) / 3600) * 3600, domain_group \
+                                ORDER BY query_time \
+                            ) AS rn, \
+                            COUNT(*) OVER ( \
+                                PARTITION BY (CAST(timestamp / 1000 AS INTEGER) / 3600) * 3600, domain_group \
+                            ) AS cnt \
+                        FROM domain \
+                        WHERE timestamp >= (SELECT MIN(hour_ts) * 1000 FROM hours) \
+                            AND timestamp < (SELECT MAX(hour_ts) * 1000 + 3600000 FROM hours) \
+                            AND query_time > 0 \
+                    ), \
+                    median AS ( \
+                        SELECT hour_ts, group_name, AVG(query_time) AS med, MAX(cnt) AS query_count \
+                        FROM ranked \
+                        WHERE rn IN ((cnt + 1) / 2, (cnt + 2) / 2) \
+                        GROUP BY hour_ts, group_name \
+                    ) \
+                    SELECT hours.hour_label AS hour_label, median.group_name AS group_name, \
+                        median.med AS med, median.query_count AS query_count \
+                    FROM hours LEFT JOIN median ON hours.hour_ts = median.hour_ts \
+                    ORDER BY hours.hour_ts ASC, median.group_name ASC;";
+        self.debug_query_plan(conn, sql.to_string(), &vec![]);
+        let mut stmt = conn.prepare(sql)?;
+
+        let rows = stmt.query_map([], |row| {
+            let hour_label: String = row.get(0)?;
+            let group_name: Option<String> = row.get(1)?;
+            let med: Option<f64> = row.get(2)?;
+            let query_count: Option<u64> = row.get(3)?;
+            Ok((hour_label, group_name, med, query_count))
+        })?;
+
+        let mut hours: Vec<String> = Vec::new();
+        let mut group_names: Vec<String> = Vec::new();
+        // (hour, group) -> (median latency, query count)
+        let mut latency_map: HashMap<(String, String), f64> = HashMap::new();
+        let mut count_map: HashMap<(String, String), u64> = HashMap::new();
+
+        for row in rows {
+            if let Ok((hour_label, group_name, med, query_count)) = row {
+                if !hours.contains(&hour_label) {
+                    hours.push(hour_label.clone());
+                }
+                if let (Some(group), Some(latency)) = (group_name, med) {
+                    if !group_names.contains(&group) {
+                        group_names.push(group.clone());
+                    }
+                    latency_map.insert((hour_label.clone(), group.clone()), latency);
+                    if let Some(count) = query_count {
+                        count_map.insert((hour_label, group), count);
+                    }
+                }
+            }
+        }
+
+        let mut series = Vec::new();
+        for group in &group_names {
+            let median_latency = hours
+                .iter()
+                .map(|hour| latency_map.get(&(hour.clone(), group.clone())).copied())
+                .collect();
+            let query_count = hours
+                .iter()
+                .map(|hour| count_map.get(&(hour.clone(), group.clone())).copied())
+                .collect();
+            series.push(QueryLatencySeries {
+                group: group.clone(),
+                median_latency,
+                query_count,
+            });
+        }
+
+        dns_log!(
+            LogLevel::DEBUG,
+            "hourly_query_latency time: {}ms",
+            query_start.elapsed().as_millis()
+        );
+
+        Ok(HourlyQueryLatency {
+            query_timestamp: smartdns::get_utc_time_ms(),
+            hours,
+            series,
+        })
+    }
+
+    /// Compute per-hour DNS reply code counts over the most recent 8 hour
+    /// buckets, anchored at the newest record in `domain`.
+    pub fn get_hourly_reply_code_stats(&self) -> Result<HourlyReplyCodeStats, Box<dyn Error>> {
+        let conn = self.get_readonly_conn();
+        if conn.as_ref().is_none() {
+            return Err("db is not open".into());
+        }
+        let conn = conn.as_ref().unwrap();
+
+        let query_start = std::time::Instant::now();
+        let sql = "WITH anchor AS ( \
+                        SELECT (MAX(timestamp) / 1000) AS ts FROM domain \
+                    ), \
+                    anchor_hour AS ( \
+                        SELECT (ts / 3600) * 3600 AS h FROM anchor \
+                    ), \
+                    hours(hour_ts, hour_label, n) AS ( \
+                        SELECT h, strftime('%Y-%m-%d %H:00:00', h, 'unixepoch', 'localtime'), 0 FROM anchor_hour \
+                        UNION ALL \
+                        SELECT hour_ts - 3600, strftime('%Y-%m-%d %H:00:00', hour_ts - 3600, 'unixepoch', 'localtime'), n + 1 \
+                        FROM hours WHERE n < 7 \
+                    ), \
+                    counts AS ( \
+                        SELECT \
+                            (CAST(timestamp / 1000 AS INTEGER) / 3600) * 3600 AS hour_ts, \
+                            CASE WHEN is_blocked = 1 THEN 65535 ELSE reply_code END AS code, \
+                            COUNT(*) AS c \
+                        FROM domain \
+                        WHERE timestamp >= (SELECT MIN(hour_ts) * 1000 FROM hours) \
+                            AND timestamp < (SELECT MAX(hour_ts) * 1000 + 3600000 FROM hours) \
+                        GROUP BY hour_ts, code \
+                    ) \
+                    SELECT hours.hour_label AS hour_label, counts.code AS code, counts.c AS c \
+                    FROM hours LEFT JOIN counts ON hours.hour_ts = counts.hour_ts \
+                    ORDER BY hours.hour_ts ASC, counts.code ASC;";
+        self.debug_query_plan(conn, sql.to_string(), &vec![]);
+        let mut stmt = conn.prepare(sql)?;
+
+        let rows = stmt.query_map([], |row| {
+            let hour_label: String = row.get(0)?;
+            let reply_code: Option<u32> = row.get(1)?;
+            let count: Option<u64> = row.get(2)?;
+            Ok((hour_label, reply_code, count))
+        })?;
+
+        let mut hours: Vec<String> = Vec::new();
+        let mut reply_codes: Vec<u32> = Vec::new();
+        let mut count_map: HashMap<(String, u32), u64> = HashMap::new();
+
+        for row in rows {
+            if let Ok((hour_label, reply_code, count)) = row {
+                if !hours.contains(&hour_label) {
+                    hours.push(hour_label.clone());
+                }
+                if let (Some(code), Some(count)) = (reply_code, count) {
+                    if !reply_codes.contains(&code) {
+                        reply_codes.push(code);
+                    }
+                    count_map.insert((hour_label, code), count);
+                }
+            }
+        }
+        reply_codes.sort();
+
+        let mut series = Vec::new();
+        for code in &reply_codes {
+            let counts = hours
+                .iter()
+                .map(|hour| count_map.get(&(hour.clone(), *code)).copied().unwrap_or(0))
+                .collect();
+            series.push(ReplyCodeSeries {
+                reply_code: *code,
+                counts,
+            });
+        }
+
+        dns_log!(
+            LogLevel::DEBUG,
+            "hourly_reply_code_stats time: {}ms",
+            query_start.elapsed().as_millis()
+        );
+
+        Ok(HourlyReplyCodeStats {
+            query_timestamp: smartdns::get_utc_time_ms(),
+            hours,
+            series,
+        })
+    }
+
     pub fn refresh_domain_top_list(&self, timestamp: u64) -> Result<(), Box<dyn Error>> {
         let mut domain_count_list = Vec::new();
         let conn = match self.get_readonly_conn() {
@@ -1351,6 +1928,62 @@ impl DB {
                 if let Ok(row) = row {
                     ret.push(row);
                 }
+            }
+        }
+
+        Ok(ret)
+    }
+
+    pub fn get_domain_group_query_count(&self) -> Result<Vec<DomainGroupQueryCount>, Box<dyn Error>> {
+        let mut ret = Vec::new();
+        let conn = self.get_readonly_conn();
+        if conn.as_ref().is_none() {
+            return Err("db is not open".into());
+        }
+
+        let conn = conn.as_ref().unwrap();
+
+        let sql = "SELECT CASE WHEN domain_group = '' THEN 'default' ELSE domain_group END AS group_name, COUNT(*) AS query_count FROM domain GROUP BY group_name ORDER BY query_count DESC";
+        self.debug_query_plan(&conn, sql.to_string(), &vec![]);
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |row| {
+            Ok(DomainGroupQueryCount {
+                group: row.get(0)?,
+                query_count: row.get(1)?,
+            })
+        })?;
+
+        for row in rows {
+            if let Ok(row) = row {
+                ret.push(row);
+            }
+        }
+
+        Ok(ret)
+    }
+
+    pub fn get_domain_type_query_count(&self) -> Result<Vec<DomainTypeQueryCount>, Box<dyn Error>> {
+        let mut ret = Vec::new();
+        let conn = self.get_readonly_conn();
+        if conn.as_ref().is_none() {
+            return Err("db is not open".into());
+        }
+
+        let conn = conn.as_ref().unwrap();
+
+        let sql = "SELECT domain_type, COUNT(*) AS query_count FROM domain GROUP BY domain_type ORDER BY query_count DESC";
+        self.debug_query_plan(&conn, sql.to_string(), &vec![]);
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |row| {
+            Ok(DomainTypeQueryCount {
+                domain_type: row.get(0)?,
+                query_count: row.get(1)?,
+            })
+        })?;
+
+        for row in rows {
+            if let Ok(row) = row {
+                ret.push(row);
             }
         }
 
@@ -1791,6 +2424,297 @@ impl DB {
         }
 
         Ok(ret.unwrap() as u64)
+    }
+
+    pub fn get_database_info(&self) -> Result<DatabaseInfo, Box<dyn Error>> {
+        let db_path = match self.get_db_file_path() {
+            Some(v) => v,
+            None => return Err("db is not open".into()),
+        };
+
+        Ok(DatabaseInfo {
+            db_path,
+            db_size: self.get_db_size(),
+            record_count: self.get_domain_list_count(None),
+        })
+    }
+
+    pub fn backup_database(&self, backup_path: &str) -> Result<u64, Box<dyn Error>> {
+        let conn = match self.conn.lock() {
+            Ok(conn) => conn,
+            Err(_) => return Err("db lock poisoned".into()),
+        };
+        let conn = match conn.as_ref() {
+            Some(conn) => conn,
+            None => return Err("db is not open".into()),
+        };
+
+        let backup_path = std::path::Path::new(backup_path);
+        let parent = match backup_path.parent() {
+            Some(parent) => parent,
+            None => return Err("Invalid backup path".into()),
+        };
+        let file_name = match backup_path.file_name().and_then(|v| v.to_str()) {
+            Some(file_name) => file_name,
+            None => return Err("Invalid backup path".into()),
+        };
+        if !is_database_backup_file_name(file_name) {
+            return Err("Invalid backup file name".into());
+        }
+
+        match fs::symlink_metadata(backup_path) {
+            Ok(_) => return Err("backup file already exists".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Box::new(e)),
+        }
+
+        // Write to a hidden temporary file in the same directory and rename it
+        // into place atomically, so failed backups never appear as valid backups.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut temp_path = parent.join(format!(
+            ".{}.tmp-{}-{}",
+            file_name,
+            std::process::id(),
+            nonce
+        ));
+        let mut temp_suffix = 1;
+        loop {
+            match fs::symlink_metadata(&temp_path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Ok(_) => {
+                    if temp_suffix > 1000 {
+                        return Err("Failed to allocate temporary backup file".into());
+                    }
+                    temp_path = parent.join(format!(
+                        ".{}.tmp-{}-{}-{}",
+                        file_name,
+                        std::process::id(),
+                        nonce,
+                        temp_suffix
+                    ));
+                    temp_suffix += 1;
+                }
+                Err(e) => return Err(Box::new(e)),
+            }
+        }
+
+        let temp_path_str = match temp_path.to_str() {
+            Some(path) => path,
+            None => return Err("Invalid temporary backup path".into()),
+        };
+
+        dns_log!(LogLevel::INFO, "backup db to {}", backup_path.to_string_lossy());
+        // VACUUM INTO writes a consistent, compacted snapshot even while the
+        // database runs in WAL mode with active readers.
+        if let Err(e) = conn.execute("VACUUM INTO ?1", [temp_path_str]) {
+            if let Ok(metadata) = fs::symlink_metadata(&temp_path) {
+                if metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
+                    let _ = fs::remove_file(&temp_path);
+                }
+            }
+            return Err(Box::new(e));
+        }
+
+        let temp_metadata = match fs::symlink_metadata(&temp_path) {
+            Ok(metadata) => metadata,
+            Err(e) => return Err(Box::new(e)),
+        };
+        if temp_metadata.file_type().is_symlink() || !temp_metadata.file_type().is_file() {
+            let _ = fs::remove_file(&temp_path);
+            return Err("Backup output is not a regular file".into());
+        }
+
+        if fs::symlink_metadata(backup_path).is_ok() {
+            let _ = fs::remove_file(&temp_path);
+            return Err("backup file already exists".into());
+        }
+
+        if let Err(e) = fs::rename(&temp_path, backup_path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(Box::new(e));
+        }
+
+        let metadata = fs::symlink_metadata(backup_path)?;
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            return Err("Backup output is not a regular file".into());
+        }
+        Ok(metadata.len())
+    }
+
+    pub fn compact_database(&self) -> Result<(), Box<dyn Error>> {
+        self.run_vacuum(None)?;
+
+        let conn = self.conn.lock().unwrap();
+        if conn.as_ref().is_none() {
+            return Err("db is not open".into());
+        }
+
+        let conn = conn.as_ref().unwrap();
+        // Truncate the WAL so reclaimed space is reflected in the file size.
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    }
+
+    pub fn delete_database_records_before_timestamp(
+        &self,
+        timestamp: u64,
+    ) -> Result<DatabaseCleanupResult, Box<dyn Error>> {
+        let conn = self.conn.lock().unwrap();
+        if conn.as_ref().is_none() {
+            return Err("db is not open".into());
+        }
+
+        let conn = conn.as_ref().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        let deleted_domain_count =
+            tx.execute("DELETE FROM domain WHERE timestamp <= ?", &[&timestamp])? as u64;
+        let deleted_hourly_count = tx.execute(
+            "DELETE FROM domain_hourly_count WHERE timestamp <= ?",
+            &[&timestamp],
+        )? as u64;
+        let deleted_daily_count = tx.execute(
+            "DELETE FROM domain_daily_count WHERE timestamp <= ?",
+            &[&timestamp],
+        )? as u64;
+        tx.commit()?;
+
+        Ok(DatabaseCleanupResult {
+            deleted_total_count: deleted_domain_count
+                + deleted_hourly_count
+                + deleted_daily_count,
+            deleted_domain_count,
+            deleted_hourly_count,
+            deleted_daily_count,
+        })
+    }
+
+    pub fn recalculate_database_statistics(
+        &self,
+    ) -> Result<DatabaseRecalculateResult, Box<dyn Error>> {
+        let mut conn_guard = self.conn.lock().unwrap();
+        if conn_guard.as_ref().is_none() {
+            return Err("db is not open".into());
+        }
+
+        let conn = conn_guard.as_mut().unwrap();
+        let tx = conn.transaction()?;
+
+        let (total_query_count, blocked_query_count, failed_query_count): (u64, u64, u64) = tx
+            .query_row(
+                "SELECT COUNT(*), \
+                 COALESCE(SUM(CASE WHEN is_blocked != 0 THEN 1 ELSE 0 END), 0), \
+                 COALESCE(SUM(CASE WHEN reply_code != 0 THEN 1 ELSE 0 END), 0) \
+                 FROM domain",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)? as u64,
+                        row.get::<_, i64>(1)? as u64,
+                        row.get::<_, i64>(2)? as u64,
+                    ))
+                },
+            )?;
+
+        // Rebuild hourly and daily aggregation tables from the raw domain records.
+        let local_offset = Local::now().offset().local_minus_utc();
+        let offset_ms = (local_offset as i64 * 1000) as u64;
+        let mut hourly_count: HashMap<u64, u32> = HashMap::new();
+        let mut daily_count: HashMap<u64, u32> = HashMap::new();
+        {
+            let mut stmt = tx.prepare("SELECT timestamp FROM domain")?;
+            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+            for row in rows {
+                let timestamp = row? as u64;
+                let localtimestamp = timestamp.wrapping_add(offset_ms);
+                let hour_timestamp = localtimestamp
+                    .wrapping_sub(localtimestamp % 3600000)
+                    .wrapping_sub(offset_ms);
+                let day_timestamp = localtimestamp
+                    .wrapping_sub(localtimestamp % 86400000)
+                    .wrapping_sub(offset_ms);
+                hourly_count
+                    .entry(hour_timestamp)
+                    .and_modify(|v| *v += 1)
+                    .or_insert(1);
+                daily_count
+                    .entry(day_timestamp)
+                    .and_modify(|v| *v += 1)
+                    .or_insert(1);
+            }
+        }
+
+        tx.execute("DELETE FROM domain_hourly_count", [])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO domain_hourly_count (timestamp, count) VALUES (?1, ?2)",
+            )?;
+            for (k, v) in &hourly_count {
+                stmt.execute(rusqlite::params![k, v])?;
+            }
+        }
+
+        tx.execute("DELETE FROM domain_daily_count", [])?;
+        {
+            let mut stmt =
+                tx.prepare("INSERT INTO domain_daily_count (timestamp, count) VALUES (?1, ?2)")?;
+            for (k, v) in &daily_count {
+                stmt.execute(rusqlite::params![k, v])?;
+            }
+        }
+
+        // Rebuild the cached top lists over the last 7 days.
+        let timestamp_now = smartdns::get_utc_time_ms();
+        let timestamp_start = timestamp_now.saturating_sub(7 * 24 * 3600 * 1000);
+
+        tx.execute("DELETE FROM top_domain_list", [])?;
+        let top_domain_count = tx.execute(
+            "INSERT INTO top_domain_list (domain, count, timestamp_start, timestamp_end) \
+             SELECT domain, COUNT(*) AS query_count, ?1, ?2 FROM domain \
+             WHERE timestamp >= ?1 AND timestamp <= ?2 \
+             GROUP BY domain ORDER BY COUNT(*) DESC LIMIT 20",
+            rusqlite::params![timestamp_start, timestamp_now],
+        )? as u64;
+
+        tx.execute("DELETE FROM top_client_list", [])?;
+        let top_client_count = tx.execute(
+            "INSERT INTO top_client_list (client, count, timestamp_start, timestamp_end) \
+             SELECT client, COUNT(*) AS query_count, ?1, ?2 FROM domain \
+             WHERE timestamp >= ?1 AND timestamp <= ?2 \
+             GROUP BY client ORDER BY COUNT(*) DESC LIMIT 20",
+            rusqlite::params![timestamp_start, timestamp_now],
+        )? as u64;
+
+        // Persist the recalculated cumulative counters.
+        let mut stmt =
+            tx.prepare("INSERT OR REPLACE INTO status_data (key, value) VALUES (?1, ?2)")?;
+        stmt.execute(rusqlite::params![
+            "total_request",
+            total_query_count.to_string()
+        ])?;
+        stmt.execute(rusqlite::params![
+            "total_blocked_request",
+            blocked_query_count.to_string()
+        ])?;
+        stmt.execute(rusqlite::params![
+            "total_failed_request",
+            failed_query_count.to_string()
+        ])?;
+        drop(stmt);
+
+        tx.commit()?;
+
+        Ok(DatabaseRecalculateResult {
+            total_query_count,
+            blocked_query_count,
+            failed_query_count,
+            hourly_bucket_count: hourly_count.len() as u64,
+            daily_bucket_count: daily_count.len() as u64,
+            top_domain_count,
+            top_client_count,
+        })
     }
 
     pub fn get_db_size(&self) -> u64 {

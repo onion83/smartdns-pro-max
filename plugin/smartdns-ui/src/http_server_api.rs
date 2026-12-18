@@ -101,11 +101,22 @@ impl API {
         api.register(Method::PUT, "/api/config/settings", true, APIRoute!(API::api_config_set_settings));
         api.register(Method::GET, "/api/stats/top/client", true, APIRoute!(API::api_stats_get_top_client));
         api.register(Method::GET, "/api/stats/top/domain", true, APIRoute!(API::api_stats_get_top_domain));
+        api.register(Method::GET, "/api/stats/domain-group-query-count", true, APIRoute!(API::api_stats_get_domain_group_query_count));
+        api.register(Method::GET, "/api/stats/domain-type-query-count", true, APIRoute!(API::api_stats_get_domain_type_query_count));
         api.register(Method::GET, "/api/stats/metrics", true, APIRoute!(API::api_stats_get_metrics));
         api.register(Method::GET, "/api/stats/overview", true, APIRoute!(API::api_stats_get_overview));
         api.register(Method::GET, "/api/stats/hourly-query-count", true, APIRoute!(API::api_stats_get_hourly_query_count));
+        api.register(Method::GET, "/api/stats/hourly-query-latency", true, APIRoute!(API::api_stats_get_hourly_query_latency));
+        api.register(Method::GET, "/api/stats/hourly-reply-code-stats", true, APIRoute!(API::api_stats_get_hourly_reply_code_stats));
         api.register(Method::GET, "/api/stats/daily-query-count", true, APIRoute!(API::api_stats_get_daily_query_count));
         api.register(Method::PUT, "/api/stats/refresh", true, APIRoute!(API::api_stats_refresh));
+        api.register(Method::GET, "/api/database/info", true, APIRoute!(API::api_database_get_info));
+        api.register(Method::POST, "/api/database/backup", true, APIRoute!(API::api_database_backup));
+        api.register(Method::GET, "/api/database/backups", true, APIRoute!(API::api_database_get_backups));
+        api.register(Method::DELETE, "/api/database/backups/{file_name}", true, APIRoute!(API::api_database_delete_backup));
+        api.register(Method::POST, "/api/database/cleanup", true, APIRoute!(API::api_database_cleanup));
+        api.register(Method::POST, "/api/database/vacuum", true, APIRoute!(API::api_database_vacuum));
+        api.register(Method::POST, "/api/database/recalculate", true, APIRoute!(API::api_database_recalculate));
         api.register(Method::GET, "/api/whois", true, APIRoute!(API::api_whois));
         api.register(Method::GET, "/api/tool/term", true, APIRoute!(API::api_tool_term));
         api.register(Method::GET, "/api/config/file", true, APIRoute!(API::api_config_get_file));
@@ -613,9 +624,9 @@ impl API {
     ///     page_size: u32: Page size <br>
     ///     domain: String: Domain <br>
     ///     domain_type: String: Domain type <br>
-    ///     domain_type_filter_mode: String: Domain type filter mode, equals or notequals <br>
+    ///     domain_type_filter_mode: String: Domain type filter mode, equals or notEqual <br>
     ///     domain_group: String: Domain group <br>
-    ///     domain_group_filter_mode: String: Domain group filter mode, equals or notequals <br>
+    ///     domain_group_filter_mode: String: Domain group filter mode, equals or notEqual <br>
     ///     client: String: Client <br>
     ///     reply_code: String: Reply code <br>
     ///
@@ -1083,6 +1094,64 @@ impl API {
         API::response_build(StatusCode::OK, body)
     }
 
+    async fn api_stats_get_domain_group_query_count(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            let ret = data_server.get_domain_group_query_count();
+            if let Err(e) = ret {
+                return Err(e.to_string());
+            }
+
+            Ok(ret.unwrap())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_domain_group_query_count(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    async fn api_stats_get_domain_type_query_count(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            let ret = data_server.get_domain_type_query_count();
+            if let Err(e) = ret {
+                return Err(e.to_string());
+            }
+
+            Ok(ret.unwrap())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_domain_type_query_count(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
     async fn api_stats_get_metrics(
         this: Arc<HttpServer>,
         _param: APIRouteParam,
@@ -1135,6 +1204,212 @@ impl API {
         }
 
         API::response_build(StatusCode::NO_CONTENT, "".to_string())
+    }
+
+    async fn api_database_get_info(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            data_server
+                .get_database_info()
+                .map_err(|e| e.to_string())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_database_info(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    async fn api_database_backup(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            data_server
+                .backup_database()
+                .map_err(|e| e.to_string())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_database_backup_result(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    /// Get all backup files in the database directory <br>
+    /// API: GET /api/database/backups
+    async fn api_database_get_backups(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            data_server
+                .list_database_backups()
+                .map_err(|e| e.to_string())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_database_backup_list(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    /// Delete a database backup file <br>
+    /// API: DELETE /api/database/backups/{file_name}
+    async fn api_database_delete_backup(
+        this: Arc<HttpServer>,
+        param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let file_name = match param.get("file_name") {
+            Some(v) => v.clone(),
+            None => return API::response_error(StatusCode::BAD_REQUEST, "Invalid parameter."),
+        };
+        if !is_database_backup_file_name(&file_name) {
+            return API::response_error(StatusCode::BAD_REQUEST, "Invalid backup file name");
+        }
+
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            data_server
+                .delete_database_backup(&file_name)
+                .map_err(|e| e.to_string())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        match ret {
+            Ok(true) => API::response_build(StatusCode::NO_CONTENT, "".to_string()),
+            Ok(false) => API::response_error(StatusCode::NOT_FOUND, "Backup file not found"),
+            Err(e) => {
+                if e == "Invalid backup file" {
+                    API::response_error(StatusCode::BAD_REQUEST, e.as_str())
+                } else {
+                    API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.as_str())
+                }
+            }
+        }
+    }
+
+    async fn api_database_cleanup(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let whole_body = String::from_utf8(req.into_body().collect().await?.to_bytes().into())?;
+        let retention_days = api_msg_parse_database_cleanup_request(whole_body.as_str());
+        if let Err(e) = retention_days {
+            return API::response_error(StatusCode::BAD_REQUEST, e.to_string().as_str());
+        }
+        let retention_days = retention_days.unwrap();
+
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            data_server
+                .cleanup_database(retention_days)
+                .map_err(|e| e.to_string())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_database_cleanup_result(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    async fn api_database_vacuum(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            data_server
+                .vacuum_database()
+                .map_err(|e| e.to_string())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_database_vacuum_result(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    async fn api_database_recalculate(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            data_server
+                .recalculate_database_statistics()
+                .map_err(|e| e.to_string())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_database_recalculate_result(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
     }
 
     async fn api_stats_get_daily_query_count(
@@ -1199,6 +1474,62 @@ impl API {
         }
 
         let body = api_msg_gen_hourly_query_count(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    async fn api_stats_get_hourly_query_latency(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            let ret = data_server.get_hourly_query_latency();
+            if let Err(e) = ret {
+                return Err(e.to_string());
+            }
+            Ok(ret.unwrap())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_hourly_query_latency(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    async fn api_stats_get_hourly_reply_code_stats(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            let ret = data_server.get_hourly_reply_code_stats();
+            if let Err(e) = ret {
+                return Err(e.to_string());
+            }
+            Ok(ret.unwrap())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_hourly_reply_code_stats(&ret.unwrap());
         API::response_build(StatusCode::OK, body)
     }
 

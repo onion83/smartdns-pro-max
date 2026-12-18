@@ -31,8 +31,11 @@ use crate::utils;
 use crate::whois;
 use crate::whois::WhoIsInfo;
 
+use chrono::Local;
 use std::collections::HashMap;
 use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Weak;
 use std::sync::{Arc, Mutex, RwLock};
@@ -47,6 +50,7 @@ pub const MAX_LOG_AGE_VALUE_MIN: u64 = 600;
 pub const MAX_LOG_AGE_VALUE_MAX: u64 = 365 * 24 * 60 * 60 * 10;
 pub const MIN_FREE_DISK_SPACE: u64 = 1024 * 1024 * 8;
 pub const DB_FILE_NAME: &str = "smartdns.db";
+pub const LOG_DB_FILE_NAME: &str = "smartdns-log.db";
 
 #[derive(Clone)]
 pub struct OverviewData {
@@ -75,7 +79,9 @@ pub struct MetricsData {
 #[derive(Clone)]
 pub struct DataServerConfig {
     pub db_file: String,
+    pub log_db_file: String,
     pub data_path: String,
+    pub log_dir: String,
     pub max_log_age_ms: u64,
 }
 
@@ -84,6 +90,8 @@ impl DataServerConfig {
         DataServerConfig {
             data_path: Plugin::dns_conf_data_dir(),
             db_file: Plugin::dns_conf_data_dir() + "/" + DB_FILE_NAME,
+            log_db_file: Plugin::dns_conf_data_dir() + "/" + LOG_DB_FILE_NAME,
+            log_dir: String::new(),
             max_log_age_ms: DEFAULT_MAX_LOG_AGE_MS,
         }
     }
@@ -329,9 +337,18 @@ impl DataServer {
             .into());
         }
 
+        if conf_clone.log_dir.is_empty() {
+            conf_clone.log_dir = conf_clone.data_path.clone();
+        }
         conf_clone.db_file = conf_clone.data_path.clone() + "/" + DB_FILE_NAME;
-        dns_log!(LogLevel::INFO, "open db: {}", conf_clone.db_file);
-        let ret = self.db.open(&conf_clone.db_file);
+        conf_clone.log_db_file = conf_clone.log_dir.clone() + "/" + LOG_DB_FILE_NAME;
+        dns_log!(
+            LogLevel::INFO,
+            "open db: {}, log db: {}",
+            conf_clone.db_file,
+            conf_clone.log_db_file
+        );
+        let ret = self.db.open(&conf_clone.db_file, &conf_clone.log_db_file);
         if let Err(e) = ret {
             return Err(e);
         }
@@ -433,6 +450,172 @@ impl DataServer {
         self.db.delete_domain_before_timestamp(timestamp)
     }
 
+    pub fn get_database_info(&self) -> Result<DatabaseInfo, Box<dyn Error>> {
+        self.db.get_database_info()
+    }
+
+    fn get_data_server_config_checked(&self) -> Result<DataServerConfig, Box<dyn Error>> {
+        match self.conf.read() {
+            Ok(conf) => Ok(conf.clone()),
+            Err(_) => Err("Failed to read data server config".into()),
+        }
+    }
+
+    fn get_database_directory(&self, require_writable: bool) -> Result<PathBuf, Box<dyn Error>> {
+        let conf = self.get_data_server_config_checked()?;
+        let data_path = conf.data_path;
+        if data_path.is_empty() {
+            return Err("Database directory is not configured".into());
+        }
+
+        let dir = fs::canonicalize(&data_path)
+            .map_err(|e| format!("Invalid database directory '{}': {}", data_path, e))?;
+        let metadata = fs::metadata(&dir)?;
+        if !metadata.is_dir() {
+            return Err(format!("Database path '{}' is not a directory", data_path).into());
+        }
+        if require_writable {
+            let dir_str = dir
+                .to_str()
+                .ok_or("Database directory path is not valid UTF-8")?;
+            if !utils::is_dir_writable(dir_str) {
+                return Err(format!("Database directory '{}' is not writable", data_path).into());
+            }
+        }
+
+        Ok(dir)
+    }
+
+    pub fn backup_database(&self) -> Result<DatabaseBackupResult, Box<dyn Error>> {
+        let dir = self.get_database_directory(true)?;
+        let base = Local::now().format("backup-%Y%m%d%H%M").to_string();
+        let mut file_name = format!("{}.db", base);
+        let mut suffix = 1;
+        loop {
+            let candidate = dir.join(&file_name);
+            match fs::symlink_metadata(&candidate) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Ok(_) => {
+                    if suffix > 10000 {
+                        return Err("Too many backup files for the current minute".into());
+                    }
+                    file_name = format!("{}_{}.db", base, suffix);
+                    suffix += 1;
+                }
+                Err(e) => return Err(Box::new(e)),
+            }
+        }
+
+        if !is_database_backup_file_name(&file_name) {
+            return Err("Invalid backup file name".into());
+        }
+        let file_path = dir.join(&file_name);
+        if file_path.parent() != Some(dir.as_path()) {
+            return Err("Invalid backup path".into());
+        }
+
+        let file_path_str = file_path.to_str().ok_or("Backup path is not valid UTF-8")?;
+        let file_size = self.db.backup_database(file_path_str)?;
+        Ok(DatabaseBackupResult {
+            file_path: file_path_str.to_string(),
+            file_size,
+        })
+    }
+
+    pub fn list_database_backups(&self) -> Result<Vec<DatabaseBackupFile>, Box<dyn Error>> {
+        let dir = self.get_database_directory(false)?;
+        let mut backups = Vec::new();
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let file_name = match entry.file_name().into_string() {
+                Ok(file_name) => file_name,
+                Err(_) => continue,
+            };
+            if !is_database_backup_file_name(&file_name) {
+                continue;
+            }
+
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+            if file_type.is_symlink() || !file_type.is_file() {
+                continue;
+            }
+
+            let metadata = match entry.metadata() {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                continue;
+            }
+
+            backups.push(DatabaseBackupFile {
+                file_name,
+                file_size: metadata.len(),
+            });
+        }
+
+        backups.sort_by(|a, b| b.file_name.cmp(&a.file_name));
+        Ok(backups)
+    }
+
+    pub fn delete_database_backup(&self, file_name: &str) -> Result<bool, Box<dyn Error>> {
+        if !is_database_backup_file_name(file_name) {
+            return Err("Invalid backup file name".into());
+        }
+
+        let dir = self.get_database_directory(true)?;
+        let file_path = dir.join(file_name);
+        if file_path.parent() != Some(dir.as_path()) {
+            return Err("Invalid backup path".into());
+        }
+
+        let metadata = match fs::symlink_metadata(&file_path) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(Box::new(e)),
+        };
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            return Err("Invalid backup file".into());
+        }
+
+        fs::remove_file(&file_path)?;
+        Ok(true)
+    }
+
+    pub fn cleanup_database(
+        &self,
+        retention_days: u32,
+    ) -> Result<DatabaseCleanupResult, Box<dyn Error>> {
+        let now = smartdns::get_utc_time_ms();
+        let cutoff = now.saturating_sub(retention_days as u64 * 24 * 60 * 60 * 1000);
+        self.db.delete_database_records_before_timestamp(cutoff)
+    }
+
+    pub fn vacuum_database(&self) -> Result<DatabaseVacuumResult, Box<dyn Error>> {
+        let size_before = self.db.get_db_size();
+        self.db.compact_database()?;
+        let size_after = self.db.get_db_size();
+        Ok(DatabaseVacuumResult {
+            size_before,
+            size_after,
+            reclaimed: size_before.saturating_sub(size_after),
+        })
+    }
+
+    pub fn recalculate_database_statistics(
+        &self,
+    ) -> Result<DatabaseRecalculateResult, Box<dyn Error>> {
+        let result = self.db.recalculate_database_statistics()?;
+        self.stat.set_total_request(result.total_query_count);
+        self.stat
+            .set_total_blocked_request(result.blocked_query_count);
+        self.stat.set_total_failed_request(result.failed_query_count);
+        Ok(result)
+    }
+
     pub fn delete_client_by_id(&self, id: u64) -> Result<u64, Box<dyn Error>> {
         self.db.delete_client_by_id(id)
     }
@@ -458,11 +641,27 @@ impl DataServer {
         self.db.get_domain_top_list(count.unwrap_or(10))
     }
 
+    pub fn get_domain_group_query_count(&self) -> Result<Vec<DomainGroupQueryCount>, Box<dyn Error>> {
+        self.db.get_domain_group_query_count()
+    }
+
+    pub fn get_domain_type_query_count(&self) -> Result<Vec<DomainTypeQueryCount>, Box<dyn Error>> {
+        self.db.get_domain_type_query_count()
+    }
+
     pub fn get_hourly_query_count(
         &self,
         past_hours: Option<u32>,
     ) -> Result<HourlyQueryCount, Box<dyn Error>> {
         self.db.get_hourly_query_count(past_hours.unwrap_or(24))
+    }
+
+    pub fn get_hourly_query_latency(&self) -> Result<HourlyQueryLatency, Box<dyn Error>> {
+        self.db.get_hourly_query_latency()
+    }
+
+    pub fn get_hourly_reply_code_stats(&self) -> Result<HourlyReplyCodeStats, Box<dyn Error>> {
+        self.db.get_hourly_reply_code_stats()
     }
 
     pub fn get_daily_query_count(
@@ -500,7 +699,11 @@ impl DataServer {
     }
 
     pub fn get_free_disk_space(&self) -> u64 {
-        utils::get_free_disk_space(&self.get_data_server_config().db_file)
+        let conf = self.get_data_server_config();
+        if self.db.log_in_memory() {
+            return utils::get_free_disk_space(&conf.data_path);
+        }
+        utils::get_free_disk_space(&conf.log_dir)
     }
 
     pub fn get_overview(&self) -> Result<OverviewData, Box<dyn Error + Send>> {

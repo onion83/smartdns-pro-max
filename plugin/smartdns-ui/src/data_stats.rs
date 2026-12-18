@@ -198,6 +198,45 @@ impl DataStatsItem {
         }
     }
 
+    pub fn set_total_request(&self, total: u64) {
+        #[cfg(target_has_atomic = "64")]
+        {
+            self.total_request.store(total, Ordering::Relaxed);
+        }
+
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            let mut total_request = self.total_request.lock().unwrap();
+            *total_request = total;
+        }
+    }
+
+    pub fn set_total_blocked_request(&self, total: u64) {
+        #[cfg(target_has_atomic = "64")]
+        {
+            self.total_blocked_request.store(total, Ordering::Relaxed);
+        }
+
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            let mut total_blocked_request = self.total_blocked_request.lock().unwrap();
+            *total_blocked_request = total;
+        }
+    }
+
+    pub fn set_total_failed_request(&self, total: u64) {
+        #[cfg(target_has_atomic = "64")]
+        {
+            self.total_failed_request.store(total, Ordering::Relaxed);
+        }
+
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            let mut total_failed_request = self.total_failed_request.lock().unwrap();
+            *total_failed_request = total;
+        }
+    }
+
     #[allow(dead_code)]
     pub fn get_current_hour_total(&self) -> u64 {
         return Stats::get_request_total();
@@ -277,6 +316,18 @@ impl DataStats {
 
     pub fn add_total_request(&self, total: u64) {
         self.data.add_total_request(total);
+    }
+
+    pub fn set_total_request(&self, total: u64) {
+        self.data.set_total_request(total);
+    }
+
+    pub fn set_total_blocked_request(&self, total: u64) {
+        self.data.set_total_blocked_request(total);
+    }
+
+    pub fn set_total_failed_request(&self, total: u64) {
+        self.data.set_total_failed_request(total);
     }
 
     pub fn get_memory_usage(&self) -> u64 {
@@ -441,12 +492,18 @@ impl DataStats {
         if let Err(e) = ret {
             dns_log!(LogLevel::WARN, "refresh domain top list error: {}", e);
         }
-        let _ = self
+        if let Err(e) = self
             .db
-            .delete_hourly_query_count_before_timestamp(now.saturating_sub(30 * 24 * 3600 * 1000));
-        let _ = self
+            .delete_hourly_query_count_before_timestamp(now.saturating_sub(30 * 24 * 3600 * 1000))
+        {
+            dns_log!(LogLevel::WARN, "delete hourly query counts error: {}", e);
+        }
+        if let Err(e) = self
             .db
-            .delete_daily_query_count_before_timestamp(now.saturating_sub(90 * 24 * 3600 * 1000));
+            .delete_daily_query_count_before_timestamp(now.saturating_sub(90 * 24 * 3600 * 1000))
+        {
+            dns_log!(LogLevel::WARN, "delete daily query counts error: {}", e);
+        }
     }
 
     async fn update_stats(self: &Arc<Self>) {

@@ -34,8 +34,8 @@ FROM alpine:3.24 AS base
 ARG TARGETARCH
 
 # Version arguments (override with --build-arg)
-ARG OPENSSL_VERSION=4.1.0
-ARG CURL_VERSION=8.23.0
+ARG OPENSSL_VERSION=4.1.1
+ARG CURL_VERSION=8.24.0
 
 # --- C build tools ---
 RUN apk add --no-cache \

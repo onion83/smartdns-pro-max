@@ -653,6 +653,102 @@ pub fn api_msg_gen_top_domain_list(domain_list: &Vec<DomainQueryCount>) -> Strin
     json_str.to_string()
 }
 
+pub fn api_msg_gen_domain_group_query_count(group_list: &Vec<DomainGroupQueryCount>) -> String {
+    let json_str = json!({
+        "domain_group_query_count":
+            group_list
+                .iter()
+                .map(|x| {
+                    let s = json!({
+                        "group": x.group,
+                        "query_count": x.query_count,
+                    });
+                    s
+                })
+                .collect::<Vec<serde_json::Value>>()
+    });
+
+    json_str.to_string()
+}
+
+pub fn api_msg_parse_domain_group_query_count(
+    data: &str,
+) -> Result<Vec<DomainGroupQueryCount>, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let group_list = v["domain_group_query_count"].as_array();
+    if group_list.is_none() {
+        return Err("domain_group_query_count not found".into());
+    }
+
+    let mut ret = Vec::new();
+    for item in group_list.unwrap() {
+        let group = item["group"].as_str();
+        if group.is_none() {
+            return Err("group not found".into());
+        }
+
+        let query_count = item["query_count"].as_u64();
+        if query_count.is_none() {
+            return Err("query_count not found".into());
+        }
+
+        ret.push(DomainGroupQueryCount {
+            group: group.unwrap().to_string(),
+            query_count: query_count.unwrap() as u32,
+        });
+    }
+
+    Ok(ret)
+}
+
+pub fn api_msg_gen_domain_type_query_count(type_list: &Vec<DomainTypeQueryCount>) -> String {
+    let json_str = json!({
+        "domain_type_query_count":
+            type_list
+                .iter()
+                .map(|x| {
+                    let s = json!({
+                        "domain_type": x.domain_type,
+                        "query_count": x.query_count,
+                    });
+                    s
+                })
+                .collect::<Vec<serde_json::Value>>()
+    });
+
+    json_str.to_string()
+}
+
+pub fn api_msg_parse_domain_type_query_count(
+    data: &str,
+) -> Result<Vec<DomainTypeQueryCount>, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let type_list = v["domain_type_query_count"].as_array();
+    if type_list.is_none() {
+        return Err("domain_type_query_count not found".into());
+    }
+
+    let mut ret = Vec::new();
+    for item in type_list.unwrap() {
+        let domain_type = item["domain_type"].as_u64();
+        if domain_type.is_none() {
+            return Err("domain_type not found".into());
+        }
+
+        let query_count = item["query_count"].as_u64();
+        if query_count.is_none() {
+            return Err("query_count not found".into());
+        }
+
+        ret.push(DomainTypeQueryCount {
+            domain_type: domain_type.unwrap() as u32,
+            query_count: query_count.unwrap() as u32,
+        });
+    }
+
+    Ok(ret)
+}
+
 pub fn api_msg_parse_top_domain_list(data: &str) -> Result<Vec<DomainQueryCount>, Box<dyn Error>> {
     let v: serde_json::Value = serde_json::from_str(data)?;
     let mut domain_list = Vec::new();
@@ -883,6 +979,172 @@ pub fn api_msg_parse_hourly_query_count(data: &str) -> Result<HourlyQueryCount, 
     })
 }
 
+pub fn api_msg_gen_hourly_query_latency(latency: &HourlyQueryLatency) -> String {
+    let series = latency
+        .series
+        .iter()
+        .map(|s| {
+            let median_latency = s
+                .median_latency
+                .iter()
+                .map(|v| match v {
+                    Some(value) => json!(value),
+                    None => serde_json::Value::Null,
+                })
+                .collect::<Vec<serde_json::Value>>();
+            let query_count = s
+                .query_count
+                .iter()
+                .map(|v| match v {
+                    Some(value) => json!(value),
+                    None => serde_json::Value::Null,
+                })
+                .collect::<Vec<serde_json::Value>>();
+            json!({
+                "group": s.group,
+                "median_latency": median_latency,
+                "query_count": query_count,
+            })
+        })
+        .collect::<Vec<serde_json::Value>>();
+
+    json!({
+        "query_timestamp": latency.query_timestamp,
+        "hours": latency.hours,
+        "series": series,
+    })
+    .to_string()
+}
+
+pub fn api_msg_parse_hourly_query_latency(
+    data: &str,
+) -> Result<HourlyQueryLatency, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let query_timestamp = v["query_timestamp"].as_u64();
+    if query_timestamp.is_none() {
+        return Err("query_timestamp not found".into());
+    }
+
+    let hours_json = v["hours"].as_array();
+    if hours_json.is_none() {
+        return Err("hours not found".into());
+    }
+    let hours = hours_json
+        .unwrap()
+        .iter()
+        .map(|h| h.as_str().unwrap_or("").to_string())
+        .collect::<Vec<String>>();
+
+    let series_json = v["series"].as_array();
+    if series_json.is_none() {
+        return Err("series not found".into());
+    }
+
+    let mut series = Vec::new();
+    for item in series_json.unwrap() {
+        let group = item["group"].as_str();
+        if group.is_none() {
+            return Err("group not found".into());
+        }
+        let med_array = item["median_latency"].as_array();
+        if med_array.is_none() {
+            return Err("median_latency not found".into());
+        }
+        let median_latency = med_array
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64())
+            .collect::<Vec<Option<f64>>>();
+        let query_count = match item["query_count"].as_array() {
+            Some(arr) => arr.iter().map(|v| v.as_u64()).collect::<Vec<Option<u64>>>(),
+            None => vec![None; median_latency.len()],
+        };
+        series.push(QueryLatencySeries {
+            group: group.unwrap().to_string(),
+            median_latency,
+            query_count,
+        });
+    }
+
+    Ok(HourlyQueryLatency {
+        query_timestamp: query_timestamp.unwrap(),
+        hours,
+        series,
+    })
+}
+
+pub fn api_msg_gen_hourly_reply_code_stats(stats: &HourlyReplyCodeStats) -> String {
+    let series = stats
+        .series
+        .iter()
+        .map(|s| {
+            json!({
+                "reply_code": s.reply_code,
+                "counts": s.counts,
+            })
+        })
+        .collect::<Vec<serde_json::Value>>();
+
+    json!({
+        "query_timestamp": stats.query_timestamp,
+        "hours": stats.hours,
+        "series": series,
+    })
+    .to_string()
+}
+
+pub fn api_msg_parse_hourly_reply_code_stats(
+    data: &str,
+) -> Result<HourlyReplyCodeStats, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let query_timestamp = v["query_timestamp"].as_u64();
+    if query_timestamp.is_none() {
+        return Err("query_timestamp not found".into());
+    }
+
+    let hours_json = v["hours"].as_array();
+    if hours_json.is_none() {
+        return Err("hours not found".into());
+    }
+    let hours = hours_json
+        .unwrap()
+        .iter()
+        .map(|h| h.as_str().unwrap_or("").to_string())
+        .collect::<Vec<String>>();
+
+    let series_json = v["series"].as_array();
+    if series_json.is_none() {
+        return Err("series not found".into());
+    }
+
+    let mut series = Vec::new();
+    for item in series_json.unwrap() {
+        let reply_code = item["reply_code"].as_u64();
+        if reply_code.is_none() {
+            return Err("reply_code not found".into());
+        }
+        let counts_json = item["counts"].as_array();
+        if counts_json.is_none() {
+            return Err("counts not found".into());
+        }
+        let counts = counts_json
+            .unwrap()
+            .iter()
+            .map(|c| c.as_u64().unwrap_or(0))
+            .collect::<Vec<u64>>();
+        series.push(ReplyCodeSeries {
+            reply_code: reply_code.unwrap() as u32,
+            counts,
+        });
+    }
+
+    Ok(HourlyReplyCodeStats {
+        query_timestamp: query_timestamp.unwrap(),
+        hours,
+        series,
+    })
+}
+
 pub fn api_msg_gen_request_qps(qps: u32) -> String {
     let json_str = json!({
         "qps": qps,
@@ -1005,5 +1267,217 @@ pub fn api_msg_parse_whois_info(data: &str) -> Result<WhoIsInfo, Box<dyn Error>>
         address: address.unwrap().to_string(),
         city: city.unwrap().to_string(),
         country: country.unwrap().to_string(),
+    })
+}
+
+pub fn api_msg_gen_database_info(info: &DatabaseInfo) -> String {
+    json!({
+        "db_path": info.db_path,
+        "db_size": info.db_size,
+        "record_count": info.record_count,
+    })
+    .to_string()
+}
+
+pub fn api_msg_parse_database_info(data: &str) -> Result<DatabaseInfo, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let db_path = v["db_path"].as_str();
+    if db_path.is_none() {
+        return Err("db_path not found".into());
+    }
+    let db_size = v["db_size"].as_u64();
+    if db_size.is_none() {
+        return Err("db_size not found".into());
+    }
+    let record_count = v["record_count"].as_u64();
+    if record_count.is_none() {
+        return Err("record_count not found".into());
+    }
+
+    Ok(DatabaseInfo {
+        db_path: db_path.unwrap().to_string(),
+        db_size: db_size.unwrap(),
+        record_count: record_count.unwrap(),
+    })
+}
+
+pub fn api_msg_gen_database_backup_result(result: &DatabaseBackupResult) -> String {
+    json!({
+        "file_path": result.file_path,
+        "file_size": result.file_size,
+    })
+    .to_string()
+}
+
+pub fn api_msg_parse_database_backup_result(
+    data: &str,
+) -> Result<DatabaseBackupResult, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let file_path = v["file_path"].as_str();
+    if file_path.is_none() {
+        return Err("file_path not found".into());
+    }
+    let file_size = v["file_size"].as_u64();
+    if file_size.is_none() {
+        return Err("file_size not found".into());
+    }
+
+    Ok(DatabaseBackupResult {
+        file_path: file_path.unwrap().to_string(),
+        file_size: file_size.unwrap(),
+    })
+}
+
+pub fn api_msg_gen_database_backup_list(backups: &Vec<DatabaseBackupFile>) -> String {
+    let list: Vec<serde_json::Value> = backups
+        .iter()
+        .map(|backup| {
+            json!({
+                "file_name": backup.file_name,
+                "file_size": backup.file_size,
+            })
+        })
+        .collect();
+
+    json!({
+        "backups": list,
+    })
+    .to_string()
+}
+
+pub fn api_msg_gen_database_cleanup_result(result: &DatabaseCleanupResult) -> String {
+    json!({
+        "deleted_total_count": result.deleted_total_count,
+        "deleted_domain_count": result.deleted_domain_count,
+        "deleted_hourly_count": result.deleted_hourly_count,
+        "deleted_daily_count": result.deleted_daily_count,
+    })
+    .to_string()
+}
+
+pub fn api_msg_parse_database_cleanup_result(
+    data: &str,
+) -> Result<DatabaseCleanupResult, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let deleted_total_count = v["deleted_total_count"].as_u64();
+    if deleted_total_count.is_none() {
+        return Err("deleted_total_count not found".into());
+    }
+    let deleted_domain_count = v["deleted_domain_count"].as_u64();
+    if deleted_domain_count.is_none() {
+        return Err("deleted_domain_count not found".into());
+    }
+    let deleted_hourly_count = v["deleted_hourly_count"].as_u64();
+    if deleted_hourly_count.is_none() {
+        return Err("deleted_hourly_count not found".into());
+    }
+    let deleted_daily_count = v["deleted_daily_count"].as_u64();
+    if deleted_daily_count.is_none() {
+        return Err("deleted_daily_count not found".into());
+    }
+
+    Ok(DatabaseCleanupResult {
+        deleted_total_count: deleted_total_count.unwrap(),
+        deleted_domain_count: deleted_domain_count.unwrap(),
+        deleted_hourly_count: deleted_hourly_count.unwrap(),
+        deleted_daily_count: deleted_daily_count.unwrap(),
+    })
+}
+
+pub fn api_msg_parse_database_cleanup_request(data: &str) -> Result<u32, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let retention_days = v["retention_days"].as_u64();
+    if retention_days.is_none() {
+        return Err("retention_days not found".into());
+    }
+
+    let retention_days = retention_days.unwrap();
+    if retention_days != 7 && retention_days != 14 && retention_days != 21 {
+        return Err("Invalid retention_days, must be 7, 14 or 21".into());
+    }
+
+    Ok(retention_days as u32)
+}
+
+pub fn api_msg_gen_database_vacuum_result(result: &DatabaseVacuumResult) -> String {
+    json!({
+        "size_before": result.size_before,
+        "size_after": result.size_after,
+        "reclaimed": result.reclaimed,
+    })
+    .to_string()
+}
+
+pub fn api_msg_parse_database_vacuum_result(
+    data: &str,
+) -> Result<DatabaseVacuumResult, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let size_before = v["size_before"].as_u64();
+    if size_before.is_none() {
+        return Err("size_before not found".into());
+    }
+    let size_after = v["size_after"].as_u64();
+    if size_after.is_none() {
+        return Err("size_after not found".into());
+    }
+    let reclaimed = v["reclaimed"].as_u64();
+    if reclaimed.is_none() {
+        return Err("reclaimed not found".into());
+    }
+
+    Ok(DatabaseVacuumResult {
+        size_before: size_before.unwrap(),
+        size_after: size_after.unwrap(),
+        reclaimed: reclaimed.unwrap(),
+    })
+}
+
+pub fn api_msg_gen_database_recalculate_result(result: &DatabaseRecalculateResult) -> String {
+    json!({
+        "total_query_count": result.total_query_count,
+        "blocked_query_count": result.blocked_query_count,
+        "failed_query_count": result.failed_query_count,
+        "hourly_bucket_count": result.hourly_bucket_count,
+        "daily_bucket_count": result.daily_bucket_count,
+        "top_domain_count": result.top_domain_count,
+        "top_client_count": result.top_client_count,
+    })
+    .to_string()
+}
+
+pub fn api_msg_parse_database_recalculate_result(
+    data: &str,
+) -> Result<DatabaseRecalculateResult, Box<dyn Error>> {
+    let v: serde_json::Value = serde_json::from_str(data)?;
+    let total_query_count = v["total_query_count"]
+        .as_u64()
+        .ok_or("total_query_count not found")?;
+    let blocked_query_count = v["blocked_query_count"]
+        .as_u64()
+        .ok_or("blocked_query_count not found")?;
+    let failed_query_count = v["failed_query_count"]
+        .as_u64()
+        .ok_or("failed_query_count not found")?;
+    let hourly_bucket_count = v["hourly_bucket_count"]
+        .as_u64()
+        .ok_or("hourly_bucket_count not found")?;
+    let daily_bucket_count = v["daily_bucket_count"]
+        .as_u64()
+        .ok_or("daily_bucket_count not found")?;
+    let top_domain_count = v["top_domain_count"]
+        .as_u64()
+        .ok_or("top_domain_count not found")?;
+    let top_client_count = v["top_client_count"]
+        .as_u64()
+        .ok_or("top_client_count not found")?;
+
+    Ok(DatabaseRecalculateResult {
+        total_query_count,
+        blocked_query_count,
+        failed_query_count,
+        hourly_bucket_count,
+        daily_bucket_count,
+        top_domain_count,
+        top_client_count,
     })
 }

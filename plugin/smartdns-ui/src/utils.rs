@@ -57,7 +57,10 @@ pub fn seconds_until_next_hour() -> u64 {
 }
 
 pub fn get_free_disk_space(path: &str) -> u64 {
-    let path = std::ffi::CString::new(path).unwrap();
+    let path = match std::ffi::CString::new(path) {
+        Ok(path) => path,
+        Err(_) => return 0,
+    };
     let mut statvfs: libc::statvfs = unsafe { std::mem::zeroed() };
     let ret = unsafe { libc::statvfs(path.as_ptr(), &mut statvfs) };
     if ret != 0 {
@@ -94,7 +97,18 @@ pub fn get_page_size() -> usize {
 }
 
 pub fn is_dir_writable(path: &str) -> bool {
-    let path = std::ffi::CString::new(path).unwrap();
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(_) => return false,
+    };
+    if !metadata.is_dir() {
+        return false;
+    }
+
+    let path = match std::ffi::CString::new(path) {
+        Ok(path) => path,
+        Err(_) => return false,
+    };
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
 

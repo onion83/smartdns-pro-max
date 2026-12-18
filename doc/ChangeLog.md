@@ -2,6 +2,49 @@
 
 > SmartDNS Pro Max（`feature/geosite` 分支）变更记录。按日期倒序排列。
 
+## 2026-12-18：合并上游 master + WebUI 数据库维护/新图表 + 插件数据库拆分
+
+### 合并 `origin/master`（截至 `deb4840d`，55 个提交）
+
+- **协议与解析健壮性**：HTTP/2/HTTP/3/HPACK 状态机、边界与流控修复（GOAWAY 排空、REFUSED_STREAM
+  重试、Huffman 截断校验、DoH 长包/写状态保持等）；EDNS TCP_KEEPALIVE 仅限 TCP/TLS 并钳制超时；
+  SVCB/HTTPS、mDNS、本地地址与域名压缩等边界修正。
+- **并发与生命周期**：相同 pending 查询共享缓存键并保持一致、等待者释放与请求超时处理；上游组/代理
+  引用在请求结束后安全回收；缓存 checkpoint 关闭等待与权限保持；插件退出回调失败时保留参数，
+  原生启动插件参数校验与失败收尾。
+- **TLS / 速度探测 / 规则**：TLS 全局与单源握手限制；fast-ping 每主机事件校验与 epoll 存活期；
+  nftset 刷新串行化与超时语义、IP 规则目标匹配与地址项锁定；配置行解析失败不再留下半更新状态；
+  force-qtype-SOA 范围钳制等。
+- **OpenWrt / LuCI**：LuCI 单页整合（标签页、状态栏、Open Web UI 按钮）；WebUI 设置存 flash、
+  查询日志放 RAM；系统备份携带并恢复 WebUI 设置；升级后重启服务并保留安装文件归属/升级保留列表；
+  cron 项精确清理。
+- **测试**：扩充 C 回归用例（HTTP/2、cache、mdns、neighbors、ping、shutdown、startup-policy 等），
+  新增 `test/run_isolated.sh` 在独立网络命名空间运行测试。
+
+### SmartDNS-UI 插件
+
+- **数据库拆分**：设置/统计主库 `smartdns.db` 与查询日志库 `smartdns-log.db` 分离；旧版单库自动
+  拆分迁移；日志支持独立目录/内存模式（OpenWrt RAM 日志）；设置文件与备份恢复逻辑适配。
+- **统计接口**：新增 `domain-group-query-count`、`domain-type-query-count`、
+  `hourly-query-latency`、`hourly-reply-code-stats`；`database/recalculate` 可重建统计并同步累计计数。
+- **数据库维护**：新增 `GET /api/database/info`、`POST /api/database/backup`、
+  `GET /api/database/backups`、`DELETE /api/database/backups/{file_name}`、
+  `POST /api/database/cleanup`、`POST /api/database/vacuum`、`POST /api/database/recalculate`。
+- **安全与健壮性**：数据库目录 canonicalize + 目录/可写校验，备份文件名白名单与拒绝符号链接/目录，
+  备份结果原子替换与 WAL sidecar 清理；`CString` 构造失败不再 panic；统计清理错误记录日志。
+- **测试**：新增 `tests/db_split_test.rs` 与 REST API 集成测试覆盖新接口；Docker 构建基线升级
+  OpenSSL 4.1.1 / curl 8.24.0。
+
+### WebUI 前端（`smartdns-webui` 仓库）
+
+- **可拖拽仪表盘**：引入 `react-grid-layout`，概览页卡片统一纳入可拖拽/可调整网格。
+- **新增概览图表**：服务器组查询延时气泡图、应答结果分布堆叠柱图、记录类型分布横向柱图、
+  服务器组查询占比饼图；每小时查询次数支持对比昨日；修复折线顶部留白与坐标轴遮挡；图例改为
+  小方块/小圆点，记录类型刻度按 K/M 缩写，应答分布 RCODE 动态配色且与「已阻止」颜色不重复。
+- **数据库维护页**：新增侧栏入口与维护面板，支持数据库信息、备份/下载/删除、按保留天数清理、
+  VACUUM 与统计重算。
+- **其他**：页脚增加 smartdns-pro-max 署名链接；补齐中/德文翻译与后端 API 方法。
+
 ## 2026-12-17：修复 geosite-set flag 规则失效 + 合并上游修复分支
 
 ### 修复 geosite-set flag 类规则静默失效

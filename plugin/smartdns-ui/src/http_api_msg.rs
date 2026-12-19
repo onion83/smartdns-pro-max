@@ -1275,6 +1275,9 @@ pub fn api_msg_gen_database_info(info: &DatabaseInfo) -> String {
         "db_path": info.db_path,
         "db_size": info.db_size,
         "record_count": info.record_count,
+        "settings_db_path": info.settings_db_path,
+        "settings_db_size": info.settings_db_size,
+        "settings_record_count": info.settings_record_count,
     })
     .to_string()
 }
@@ -1298,6 +1301,9 @@ pub fn api_msg_parse_database_info(data: &str) -> Result<DatabaseInfo, Box<dyn E
         db_path: db_path.unwrap().to_string(),
         db_size: db_size.unwrap(),
         record_count: record_count.unwrap(),
+        settings_db_path: v["settings_db_path"].as_str().unwrap_or("").to_string(),
+        settings_db_size: v["settings_db_size"].as_u64().unwrap_or(0),
+        settings_record_count: v["settings_record_count"].as_u64().unwrap_or(0),
     })
 }
 
@@ -1305,6 +1311,10 @@ pub fn api_msg_gen_database_backup_result(result: &DatabaseBackupResult) -> Stri
     json!({
         "file_path": result.file_path,
         "file_size": result.file_size,
+        "log_path": result.log_path,
+        "log_size": result.log_size,
+        "settings_path": result.settings_path,
+        "settings_size": result.settings_size,
     })
     .to_string()
 }
@@ -1325,6 +1335,10 @@ pub fn api_msg_parse_database_backup_result(
     Ok(DatabaseBackupResult {
         file_path: file_path.unwrap().to_string(),
         file_size: file_size.unwrap(),
+        log_path: v["log_path"].as_str().unwrap_or("").to_string(),
+        log_size: v["log_size"].as_u64().unwrap_or(0),
+        settings_path: v["settings_path"].as_str().unwrap_or("").to_string(),
+        settings_size: v["settings_size"].as_u64().unwrap_or(0),
     })
 }
 
@@ -1397,6 +1411,16 @@ pub fn api_msg_parse_database_cleanup_request(data: &str) -> Result<u32, Box<dyn
     }
 
     Ok(retention_days as u32)
+}
+
+pub fn api_msg_gen_database_check_result(result: &DatabaseCheckResult) -> String {
+    json!({
+        "log_path": result.log_path,
+        "log_status": result.log_status,
+        "settings_path": result.settings_path,
+        "settings_status": result.settings_status,
+    })
+    .to_string()
 }
 
 pub fn api_msg_gen_database_vacuum_result(result: &DatabaseVacuumResult) -> String {

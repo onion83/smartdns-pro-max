@@ -489,36 +489,69 @@ impl DataServer {
     pub fn backup_database(&self) -> Result<DatabaseBackupResult, Box<dyn Error>> {
         let dir = self.get_database_directory(true)?;
         let base = Local::now().format("backup-%Y%m%d%H%M").to_string();
-        let mut file_name = format!("{}.db", base);
-        let mut suffix = 1;
-        loop {
-            let candidate = dir.join(&file_name);
-            match fs::symlink_metadata(&candidate) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-                Ok(_) => {
-                    if suffix > 10000 {
-                        return Err("Too many backup files for the current minute".into());
-                    }
-                    file_name = format!("{}_{}.db", base, suffix);
-                    suffix += 1;
+        let mut suffix = 0;
+        let (log_name, settings_name) = loop {
+            let (log_name, settings_name) = if suffix == 0 {
+                (format!("{base}-log.db"), format!("{base}-settings.db"))
+            } else {
+                (
+                    format!("{base}-log_{suffix}.db"),
+                    format!("{base}-settings_{suffix}.db"),
+                )
+            };
+            let mut taken = false;
+            for name in [&log_name, &settings_name] {
+                match fs::symlink_metadata(dir.join(name)) {
+                    Ok(_) => taken = true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(Box::new(e)),
                 }
-                Err(e) => return Err(Box::new(e)),
+            }
+            if !taken {
+                break (log_name, settings_name);
+            }
+            suffix += 1;
+            if suffix > 10000 {
+                return Err("Too many backup files for the current minute".into());
+            }
+        };
+
+        for name in [&log_name, &settings_name] {
+            if !is_database_backup_file_name(name) {
+                return Err("Invalid backup file name".into());
             }
         }
 
-        if !is_database_backup_file_name(&file_name) {
-            return Err("Invalid backup file name".into());
+        let log_path = dir.join(&log_name);
+        let settings_path = dir.join(&settings_name);
+        for path in [&log_path, &settings_path] {
+            if path.parent() != Some(dir.as_path()) {
+                return Err("Invalid backup path".into());
+            }
         }
-        let file_path = dir.join(&file_name);
-        if file_path.parent() != Some(dir.as_path()) {
-            return Err("Invalid backup path".into());
-        }
+        let log_path_str = log_path
+            .to_str()
+            .ok_or("Backup path is not valid UTF-8")?;
+        let settings_path_str = settings_path
+            .to_str()
+            .ok_or("Backup path is not valid UTF-8")?;
 
-        let file_path_str = file_path.to_str().ok_or("Backup path is not valid UTF-8")?;
-        let file_size = self.db.backup_database(file_path_str)?;
+        let log_size = self.db.backup_database(log_path_str, "main")?;
+        let settings_size = match self.db.backup_database(settings_path_str, "settings") {
+            Ok(size) => size,
+            Err(e) => {
+                let _ = fs::remove_file(&log_path);
+                return Err(e);
+            }
+        };
+
         Ok(DatabaseBackupResult {
-            file_path: file_path_str.to_string(),
-            file_size,
+            file_path: log_path_str.to_string(),
+            file_size: log_size,
+            log_path: log_path_str.to_string(),
+            log_size,
+            settings_path: settings_path_str.to_string(),
+            settings_size,
         })
     }
 
@@ -592,6 +625,10 @@ impl DataServer {
         let now = smartdns::get_utc_time_ms();
         let cutoff = now.saturating_sub(retention_days as u64 * 24 * 60 * 60 * 1000);
         self.db.delete_database_records_before_timestamp(cutoff)
+    }
+
+    pub fn check_database(&self) -> Result<DatabaseCheckResult, Box<dyn Error>> {
+        self.db.check_database()
     }
 
     pub fn vacuum_database(&self) -> Result<DatabaseVacuumResult, Box<dyn Error>> {

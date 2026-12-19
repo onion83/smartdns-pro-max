@@ -115,6 +115,7 @@ impl API {
         api.register(Method::GET, "/api/database/backups", true, APIRoute!(API::api_database_get_backups));
         api.register(Method::DELETE, "/api/database/backups/{file_name}", true, APIRoute!(API::api_database_delete_backup));
         api.register(Method::POST, "/api/database/cleanup", true, APIRoute!(API::api_database_cleanup));
+        api.register(Method::POST, "/api/database/check", true, APIRoute!(API::api_database_check));
         api.register(Method::POST, "/api/database/vacuum", true, APIRoute!(API::api_database_vacuum));
         api.register(Method::POST, "/api/database/recalculate", true, APIRoute!(API::api_database_recalculate));
         api.register(Method::GET, "/api/whois", true, APIRoute!(API::api_whois));
@@ -1357,6 +1358,32 @@ impl API {
         }
 
         let body = api_msg_gen_database_cleanup_result(&ret.unwrap());
+        API::response_build(StatusCode::OK, body)
+    }
+
+    async fn api_database_check(
+        this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        _req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let data_server = this.get_data_server();
+        let ret = API::call_blocking(this, move || {
+            data_server
+                .check_database()
+                .map_err(|e| e.to_string())
+        })
+        .await;
+
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let ret = ret.unwrap();
+        if let Err(e) = ret {
+            return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+        }
+
+        let body = api_msg_gen_database_check_result(&ret.unwrap());
         API::response_build(StatusCode::OK, body)
     }
 

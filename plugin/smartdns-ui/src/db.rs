@@ -50,6 +50,7 @@ const LOG_TABLES: [&str; 7] = [
 pub struct DB {
     conn: Mutex<Option<Connection>>,
     log_path: Mutex<String>,
+    settings_path: Mutex<String>,
     version: i32,
     query_plan: bool,
 }
@@ -151,19 +152,26 @@ pub struct DailyQueryCount {
     pub daily_query_count: Vec<DailyQueryCountItem>,
 }
 
-/// Database maintenance summary: on-disk path/size and query-log record count.
+/// Database maintenance summary for both the query log and settings files.
 #[derive(Debug, Clone)]
 pub struct DatabaseInfo {
     pub db_path: String,
     pub db_size: u64,
     pub record_count: u64,
+    pub settings_db_path: String,
+    pub settings_db_size: u64,
+    pub settings_record_count: u64,
 }
 
-/// Result of exporting a database backup file.
+/// Result of exporting the paired query-log and settings backup files.
 #[derive(Debug, Clone)]
 pub struct DatabaseBackupResult {
     pub file_path: String,
     pub file_size: u64,
+    pub log_path: String,
+    pub log_size: u64,
+    pub settings_path: String,
+    pub settings_size: u64,
 }
 
 /// A backup file listed in the data directory.
@@ -174,9 +182,10 @@ pub struct DatabaseBackupFile {
 }
 
 /// Check whether a file name follows the backup naming format:
-/// backup-YYYYMMDDHHMM.db (optionally with a numeric _N suffix on collisions).
+/// backup-YYYYMMDDHHMM[-log|-settings][_N].db.
+/// The unsuffixed form is kept for backups made by older versions.
 pub fn is_database_backup_file_name(file_name: &str) -> bool {
-    if file_name.len() > 64 {
+    if file_name.len() > 80 {
         return false;
     }
 
@@ -198,7 +207,11 @@ pub fn is_database_backup_file_name(file_name: &str) -> bool {
         None => rest,
     };
 
-    base.len() == 12 && base.bytes().all(|b| b.is_ascii_digit())
+    let stamp = base
+        .strip_suffix("-log")
+        .or_else(|| base.strip_suffix("-settings"))
+        .unwrap_or(base);
+    stamp.len() == 12 && stamp.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Counts of records removed by a retention cleanup.
@@ -216,6 +229,15 @@ pub struct DatabaseVacuumResult {
     pub size_before: u64,
     pub size_after: u64,
     pub reclaimed: u64,
+}
+
+/// Integrity check result for the query log and attached settings databases.
+#[derive(Debug, Clone)]
+pub struct DatabaseCheckResult {
+    pub log_path: String,
+    pub log_status: String,
+    pub settings_path: String,
+    pub settings_status: String,
 }
 
 #[derive(Debug, Clone)]
@@ -389,6 +411,7 @@ impl DB {
         DB {
             conn: Mutex::new(None),
             log_path: Mutex::new(String::new()),
+            settings_path: Mutex::new(String::new()),
             version: 10000, /* x: major version, xx: minor version, xx: patch version */
             query_plan: std::env::var("SMARTDNS_DEBUG_SQL").is_ok(),
         }
@@ -547,6 +570,7 @@ impl DB {
         log_conn.query_row("PRAGMA settings.journal_mode = DELETE", [], |_| Ok(()))?;
         log_conn.execute_batch("PRAGMA settings.synchronous = NORMAL")?;
         *conn = Some(log_conn);
+        *self.settings_path.lock().unwrap() = settings_path.to_string();
         Ok(())
     }
 
@@ -2431,15 +2455,47 @@ impl DB {
             Some(v) => v,
             None => return Err("db is not open".into()),
         };
+        let db_size = self.get_db_size();
+        let record_count = self.get_domain_list_count(None);
+
+        // Clone into locals first: a temporary guard inside the struct literal
+        // would keep settings_path locked while the next field locks it again.
+        let settings_db_path = self.settings_path.lock().unwrap().clone();
+        let settings_db_size = self.get_settings_db_size();
+        let settings_record_count = self.get_settings_record_count();
 
         Ok(DatabaseInfo {
             db_path,
-            db_size: self.get_db_size(),
-            record_count: self.get_domain_list_count(None),
+            db_size,
+            record_count,
+            settings_db_path,
+            settings_db_size,
+            settings_record_count,
         })
     }
 
-    pub fn backup_database(&self, backup_path: &str) -> Result<u64, Box<dyn Error>> {
+    /// Run SQLite's quick integrity check on the query log and the attached
+    /// settings database. A status other than "ok" contains the first error.
+    pub fn check_database(&self) -> Result<DatabaseCheckResult, Box<dyn Error>> {
+        let conn = self.conn.lock().unwrap();
+        let conn = match conn.as_ref() {
+            Some(conn) => conn,
+            None => return Err("db is not open".into()),
+        };
+
+        let log_status: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        let settings_status: String =
+            conn.query_row("PRAGMA settings.quick_check", [], |row| row.get(0))?;
+
+        Ok(DatabaseCheckResult {
+            log_path: self.log_path.lock().unwrap().clone(),
+            log_status,
+            settings_path: self.settings_path.lock().unwrap().clone(),
+            settings_status,
+        })
+    }
+
+    pub fn backup_database(&self, backup_path: &str, schema: &str) -> Result<u64, Box<dyn Error>> {
         let conn = match self.conn.lock() {
             Ok(conn) => conn,
             Err(_) => return Err("db lock poisoned".into()),
@@ -2448,6 +2504,9 @@ impl DB {
             Some(conn) => conn,
             None => return Err("db is not open".into()),
         };
+        if schema != "main" && schema != "settings" {
+            return Err("Invalid backup schema".into());
+        }
 
         let backup_path = std::path::Path::new(backup_path);
         let parent = match backup_path.parent() {
@@ -2508,8 +2567,10 @@ impl DB {
 
         dns_log!(LogLevel::INFO, "backup db to {}", backup_path.to_string_lossy());
         // VACUUM INTO writes a consistent, compacted snapshot even while the
-        // database runs in WAL mode with active readers.
-        if let Err(e) = conn.execute("VACUUM INTO ?1", [temp_path_str]) {
+        // database runs in WAL mode with active readers. The schema is fixed to
+        // "main" or "settings" by the caller.
+        let sql = format!("VACUUM {schema} INTO ?1");
+        if let Err(e) = conn.execute(&sql, [temp_path_str]) {
             if let Ok(metadata) = fs::symlink_metadata(&temp_path) {
                 if metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
                     let _ = fs::remove_file(&temp_path);
@@ -2717,29 +2778,41 @@ impl DB {
         })
     }
 
+    fn db_file_size(path: &str) -> u64 {
+        let Ok(metadata) = fs::metadata(path) else {
+            return 0;
+        };
+        let wal_size = fs::metadata(format!("{path}-wal"))
+            .map(|v| v.len())
+            .unwrap_or(0);
+        metadata.len() + wal_size
+    }
+
     pub fn get_db_size(&self) -> u64 {
-        let db_file = self.get_db_file_path();
-        let mut total_size = 0;
-        if db_file.is_none() {
+        match self.get_db_file_path() {
+            Some(path) => Self::db_file_size(&path),
+            None => 0,
+        }
+    }
+
+    pub fn get_settings_db_size(&self) -> u64 {
+        let path = self.settings_path.lock().unwrap().clone();
+        if path.is_empty() {
             return 0;
         }
+        Self::db_file_size(&path)
+    }
 
-        let db_file = db_file.unwrap();
-        let wal_file = db_file.clone() + "-wal";
-
-        let metadata = fs::metadata(db_file);
-        if let Err(_) = metadata {
+    fn get_settings_record_count(&self) -> u64 {
+        let conn = match self.conn.lock() {
+            Ok(conn) => conn,
+            Err(_) => return 0,
+        };
+        let Some(conn) = conn.as_ref() else {
             return 0;
-        }
-        total_size += metadata.unwrap().len();
-
-        let wal_metadata = fs::metadata(wal_file);
-        if let Ok(wal_metadata) = wal_metadata {
-            let wal_size = wal_metadata.len();
-            total_size += wal_size;
-        }
-
-        total_size
+        };
+        conn.query_row("SELECT COUNT(*) FROM settings.config", [], |row| row.get(0))
+            .unwrap_or(0)
     }
 
     pub fn close(&self) {

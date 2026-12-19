@@ -2,7 +2,7 @@
 
 **English** | [中文](ReadMe.md)
 
-**An enhanced fork of [pymumu/smartdns](https://github.com/pymumu/smartdns)** — building on the upstream's fast DNS-based traffic splitting, it completes the full geosite domain-list management loop and adds a brand-new rule-chain diagnostic tool.
+**An enhanced fork of [pymumu/smartdns](https://github.com/pymumu/smartdns)** — building on the upstream's fast DNS-based traffic splitting, it completes the full geosite domain-list management loop, adds a brand-new rule-chain diagnostic tool, and brings a draggable WebUI dashboard plus database maintenance.
 
 <p align="center"><img src="doc/smartdns-pro-max-logo-transparent.png" alt="SmartDNS Pro Max" width="480"></p>
 
@@ -12,10 +12,12 @@ On top of the upstream, this fork adds:
 
 | Feature | Description |
 | --- | --- |
+| **New dashboard** | Draggable grid layout with new charts: query latency by server group (bubble), reply-code distribution (stacked bars), record-type distribution, and more |
+| **Database maintenance** | Separate settings and query-log databases, with online backup, retention cleanup, statistics recalculation and VACUUM compaction |
 | **Geosite domain routing** | Full `geosite-dat` domain-list support: automatic download, change detection, hot reload, WebUI management |
 | **Rule-chain diagnostics** | Original `--check-domain-rule` CLI and WebUI rule inspector — see at a glance which rule a domain hits and which servers it queries |
 | **Online config editing** | Edit main and sub configuration files directly in the WebUI, with multi-file switching, effective on save |
-| **Stability fixes** | Fixes real crashes: TCP ping use-after-free, fast_ping race condition, geosite reload crash, etc. |
+| **Stability fixes** | Continuously merges upstream fixes and resolves TCP ping use-after-free, fast_ping race, geosite reload crash, etc. |
 | **Multi-arch Docker** | Out-of-the-box dual-architecture release image (sample configs and WebUI baked in), see the [Build Guide](doc/build_en.md) |
 
 ---
@@ -55,6 +57,23 @@ docker run -d --name smartdns-pro-max \
 
 ## Highlights
 
+- **Draggable dashboard and new charts**: the overview page now uses a responsive grid (`react-grid-layout`). Drag any card header to rearrange cards; desktop / tablet use two columns and small screens collapse to one. The layout is stored in browser `localStorage`, with a reset-layout button at the bottom. Alongside the metric cards, hourly query count (now with compare-yesterday), daily query count and Top clients / domains, new charts include:
+  - **Query latency by server group (bubble chart)**: Y axis is average latency, bubble size represents query volume, filterable by server group;
+  - **Reply code distribution (stacked bar chart)**: hourly stacked NOERROR / SERVFAIL / NXDOMAIN / Blocked, with dynamically generated distinct colors;
+  - **Domain group pie** and **record type distribution bar**: record-type counts use compact K/M ticks and horizontal labels no longer tilt or overlap;
+  - Axis padding, legend styling and legend sizing were also tuned for clearer rendering in dark mode.
+
+![New dashboard](doc/smartdns-pro-max_new-dashboard.png)
+
+- **Database maintenance**: the settings/statistics database `smartdns.db` and the query-log database `smartdns-log.db` are split; legacy single-file databases are automatically split and migrated on startup. On OpenWrt, settings can live on flash while query logs can be kept in RAM. The sidebar "Database Maintenance" page shows the database path, record count and size, and supports:
+  - **Online backup**: creates `backup-YYYYMMDDHHMM.db` (atomic rename from a temporary file in the same directory), lists backups and deletes old ones; the page also shows manual restore steps (automatic restore is not implemented yet);
+  - **Old-record cleanup**: purge expired logs with a 7 / 14 / 21-day retention period;
+  - **Recalculate statistics**: scan current query records to rebuild hourly / daily statistics and Top lists, syncing cumulative counters;
+  - **Compact database**: run `VACUUM` to reclaim disk space from deleted records, showing before / after sizes and reclaimed space;
+  - Every maintenance action has a confirmation dialog and result feedback; the backend validates the database directory, backup file-name whitelist and symlinks.
+
+![Database maintenance](doc/smartdns-pro-max_database-maintenance.png)
+
 - **Geosite domain routing**: introduce local lists or remote URLs via `geosite-dat`, combine multiple sources with `geosite-set`, and apply different rules via `domain-rules`. `geosite-updater` downloads automatically on a schedule and detects changes via ETag / mtime / crc32 / md5, hot-reloading immediately when content changes; every data source is visually manageable in the WebUI. Each `geosite-dat` can have its own pull interval to fit the update frequency of different lists. Complete syntax in the [Geosite Configuration Guide](doc/geosite-config_en.md)
 
 ![Geosite data viewer](doc/smartdns-pro-max_geosite-data-viewer.png)
@@ -77,7 +96,7 @@ CLI `--check-domain-rule` — the terminal ASCII version of the same graph, foll
 
 ![CLI rule-chain DAG](doc/smartdns-pro-max_rule-inspect-dag-cli.png)
 
-- **Stability fixes**: several upstream crashes and race conditions fixed (TCP ping UAF, fast_ping race, geosite reload argv reordering, HTTP/2 memory safety) — details in the [Design Intent and Development History](doc/design-and-history_en.md)
+- **Stability and upstream sync**: continuously merges upstream fixes (HTTP/2 / HTTP/3, TLS handshake limits, fast-ping, cache and concurrency lifecycle, rule parsing, EDNS keepalive, etc.) and fixes several crashes and race conditions (TCP ping UAF, fast_ping race, geosite reload argv reordering, etc.); also syncs the OpenWrt / LuCI single-page integration, with WebUI settings on flash, query logs in RAM, and system backup carrying and restoring WebUI settings. See the [Design Intent and Development History](doc/design-and-history_en.md) and [ChangeLog](doc/ChangeLog.md) for details
 
 ---
 
@@ -184,6 +203,7 @@ SmartDNS also provides packaging scripts (`package/build-pkg.sh`) for LuCI, Debi
 - [From Slot Model to Action Abstraction](doc/inspect-pro-max-design_en.md) ([中文](doc/inspect-pro-max-design.md)) — where the 18 rule slots come from and where they fall short, why an action abstraction is needed, plus phase-1 trace implementation notes
 - [Rule Inspect DAG Model](doc/smartdns-rule-inspect-dag_en.md) ([中文](doc/smartdns-rule-inspect-dag.md)) — semantics, execution order, dependency matrix, event contract, and acceptance matrices for the 16 actions
 - [NexT Phase 2 Plan](doc/smartdns-next-design_en.md) ([中文](doc/smartdns-next-design.md)) — parse / match / action engines: rules compiled into execution plans, full regex matching, and compile-time geosite expansion
+- [ChangeLog](doc/ChangeLog.md) — dated development changes, fixes and pitfall notes
 
 ## Upstream Documentation
 

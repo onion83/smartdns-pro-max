@@ -2,7 +2,7 @@
 
 **[EN](ReadMe_en.md)**
 
-**基于 [pymumu/smartdns](https://github.com/pymumu/smartdns) 的增强分支** — 在上游高速 DNS 分流解析能力之上，补齐 geosite 域名分流的完整管理闭环，并提供全新的规则链诊断工具。
+**基于 [pymumu/smartdns](https://github.com/pymumu/smartdns) 的增强分支** — 在上游高速 DNS 分流解析能力之上，补齐 geosite 域名分流的完整管理闭环，提供全新的规则链诊断工具，并带来可拖拽的 WebUI 仪表盘与数据库维护能力。
 
 <p align="center"><img src="doc/smartdns-pro-max-logo-transparent.png" alt="SmartDNS Pro Max" width="480"></p>
 
@@ -12,10 +12,12 @@ SmartDNS 是一个运行在本地的 DNS 服务器，接受本地客户端的 DN
 
 | 特性 | 说明 |
 | --- | --- |
+| **全新仪表盘** | 可拖拽网格布局，新增服务器组延时气泡图、应答结果分布堆叠柱图、记录类型分布柱图等图表 |
+| **数据库维护** | 设置库与查询日志库分离，支持在线备份、按保留天数清理旧记录、统计重算与 VACUUM 压缩 |
 | **Geosite 域名分流** | 完整支持 `geosite-dat` 域名列表：自动下载、变更检测、热重载、WebUI 管理 |
 | **规则链诊断** | 独创 `--check-domain-rule` CLI 与 WebUI 规则检查器，一眼看清域名命中哪条规则、走了哪台服务器 |
 | **配置在线编辑** | WebUI 直接编辑主配置与子配置文件，支持多文件切换，保存即时生效 |
-| **稳定性增强** | 修复 TCP ping use-after-free、fast_ping 竞态、geosite reload 崩溃等真实崩溃问题 |
+| **稳定性增强** | 持续合并上游修复，并解决 TCP ping use-after-free、fast_ping 竞态、geosite reload 崩溃等问题 |
 | **Docker 多架构** | 双架构发布镜像开箱即用（内嵌示例配置与 WebUI），详见[构建指南](doc/build.md) |
 
 ---
@@ -54,6 +56,23 @@ docker run -d \
 
 ## 特色功能
 
+- **可拖拽仪表盘与新图表**：概览页改为响应式网格布局（`react-grid-layout`），拖动卡片标题栏即可调整位置，桌面 / 平板双列、小屏自动单列；布局保存在浏览器 `localStorage` 中，页面底部提供重置布局按钮。除指标卡片、每小时查询次数（新增对比昨日）、每日查询次数、Top 客户端 / 域名外，还新增：
+  - **服务器组查询延时气泡图**：纵轴为平均延迟、气泡大小表示查询量，可按服务器组筛选查看；
+  - **应答结果分布堆叠柱图**：按小时堆叠展示 NOERROR / SERVFAIL / NXDOMAIN / Blocked 等应答码，动态配色保证互不重复；
+  - **域名组占比饼图** 与 **记录类型分布柱状图**：记录类型数量使用 K/M 紧凑刻度，横轴标签不再倾斜遮挡；
+  - 坐标轴留白、图例样式与图例尺寸同步优化，暗色模式下更清晰。
+
+![全新仪表盘](doc/smartdns-pro-max_new-dashboard.png)
+
+- **数据库维护**：设置 / 统计主库 `smartdns.db` 与查询日志库 `smartdns-log.db` 分离，旧版单库启动时自动拆分迁移；OpenWrt 场景下设置可存 flash、查询日志可放入内存。WebUI 侧栏「数据库维护」页面集中展示数据库路径、记录数与占用大小，并支持：
+  - **在线备份**：生成 `backup-YYYYMMDDHHMM.db`（同目录临时文件原子改名），可查看备份列表并删除旧备份；页面同时给出恢复数据库的手动操作步骤（自动恢复尚未实现）；
+  - **清理旧记录**：按 7 / 14 / 21 天保留期清理过期日志；
+  - **重算统计**：扫描当前查询记录重建小时 / 日统计与 Top 列表，并同步累计计数；
+  - **压缩数据库**：执行 `VACUUM` 回收已删除记录占用的磁盘空间，并显示压缩前后大小与释放量；
+  - 所有维护操作均带确认弹窗与结果反馈；后端对数据库目录、备份文件名白名单与符号链接做了校验。
+
+![数据库维护](doc/smartdns-pro-max_database-maintenance.png)
+
 - **Geosite 域名分流**：通过 `geosite-dat` 引入本地 list 或远程 URL 域名列表，以 `geosite-set` 进行多源数据组合，配合 `domain-rules` 执行不同的规则。`geosite-updater` 定时自动下载并基于 ETag / mtime / crc32 / md5 检测变更，内容有变化则热重载即时生效；WebUI 可视化管理每个数据源。每条 `geosite-dat` 可独立配置拉取时间，适应不同列表的频率。完整语法见 [Geosite 配置说明](doc/geosite-config.md)
 
 ![Geosite 数据查看器](doc/smartdns-pro-max_geosite-data-viewer.png)
@@ -76,7 +95,7 @@ CLI `--check-domain-rule` —— 同一张图的终端 ASCII 版本，末尾附�
 
 ![CLI 规则链 DAG](doc/smartdns-pro-max_rule-inspect-dag-cli.png)
 
-- **稳定性增强**：修复多处上游崩溃与竞态问题（TCP ping UAF、fast_ping 竞态、geosite reload argv 重排、HTTP/2 内存安全），详情见[设计意图与开发历史](doc/design-and-history.md)
+- **稳定性增强与上游同步**：持续合并上游修复（HTTP/2 / HTTP/3、TLS 握手限制、fast-ping、缓存与并发生命周期、规则解析、EDNS keepalive 等），并修复多处崩溃与竞态问题（TCP ping UAF、fast_ping 竞态、geosite reload argv 重排等）；同步 OpenWrt / LuCI 单页整合，WebUI 设置存 flash、查询日志放 RAM，系统备份可携带并恢复 WebUI 设置。详情见[设计意图与开发历史](doc/design-and-history.md)与 [ChangeLog](doc/ChangeLog.md)
 
 ---
 
@@ -182,6 +201,7 @@ SmartDNS 同样提供编译脚本（`package/build-pkg.sh`），支持 LuCI、De
 - [从分槽模型到 action 抽象](doc/inspect-pro-max-design.md)（[English](doc/inspect-pro-max-design_en.md)） — 18 个规则槽位的由来与局限、action 抽象的必要性，以及一期 trace 的实现附记
 - [规则检查 DAG 模型](doc/smartdns-rule-inspect-dag.md)（[English](doc/smartdns-rule-inspect-dag_en.md)） — 16 个 action 的语义、执行时序、依赖矩阵、事件契约与验收矩阵
 - [NexT 二期计划](doc/smartdns-next-design.md)（[English](doc/smartdns-next-design_en.md)） — 解析 / 匹配 / 动作三引擎：规则编译成执行计划、全正则匹配、geosite 编译期展开
+- [变更记录](doc/ChangeLog.md) — 按日期的开发变更、修复与踩坑记录
 
 ## 上游使用文档
 

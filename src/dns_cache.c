@@ -669,6 +669,81 @@ int dns_cache_remove_by_suffix(const char *domain_suffix, int *removed_count)
 	return 0;
 }
 
+int dns_cache_remove_by_domain_qtype(const char *domain, uint16_t qtype, int *removed_count)
+{
+	struct dns_cache *dns_cache = NULL;
+	struct dns_cache *tmp = NULL;
+	int count = 0;
+
+	if (removed_count) {
+		*removed_count = 0;
+	}
+
+	if (domain == NULL || domain[0] == '\0') {
+		return 0;
+	}
+
+	if (_dns_cache_is_ready() == 0) {
+		return 0;
+	}
+
+	pthread_mutex_lock(&dns_cache_head.lock);
+	list_for_each_entry_safe(dns_cache, tmp, &dns_cache_head.cache_list, list)
+	{
+		if (dns_cache->info.qtype == qtype && strcasecmp(dns_cache->info.domain, domain) == 0) {
+			_dns_cache_remove(dns_cache);
+			count++;
+		}
+	}
+	pthread_mutex_unlock(&dns_cache_head.lock);
+
+	if (removed_count) {
+		*removed_count = count;
+	}
+	return 0;
+}
+
+int dns_cache_remove_by_domain_qtype_batch(const char **domains, const uint16_t *qtypes, int count, int *removed_count)
+{
+	struct dns_cache *dns_cache = NULL;
+	struct dns_cache *tmp = NULL;
+	int count_removed = 0;
+	int i = 0;
+
+	if (removed_count) {
+		*removed_count = 0;
+	}
+
+	if (domains == NULL || qtypes == NULL || count <= 0) {
+		return 0;
+	}
+
+	if (_dns_cache_is_ready() == 0) {
+		return 0;
+	}
+
+	pthread_mutex_lock(&dns_cache_head.lock);
+	list_for_each_entry_safe(dns_cache, tmp, &dns_cache_head.cache_list, list)
+	{
+		for (i = 0; i < count; i++) {
+			if (domains[i] == NULL || domains[i][0] == '\0') {
+				continue;
+			}
+			if (dns_cache->info.qtype == qtypes[i] && strcasecmp(dns_cache->info.domain, domains[i]) == 0) {
+				_dns_cache_remove(dns_cache);
+				count_removed++;
+				break;
+			}
+		}
+	}
+	pthread_mutex_unlock(&dns_cache_head.lock);
+
+	if (removed_count) {
+		*removed_count = count_removed;
+	}
+	return 0;
+}
+
 void dns_cache_data_put(struct dns_cache_data *cache_data)
 {
 	if (cache_data == NULL) {

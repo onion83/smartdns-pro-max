@@ -405,6 +405,7 @@ static struct dns_rule_info dns_rule_info_table[DOMAIN_RULE_MAX] = {
 	[DOMAIN_RULE_TTL] = {sizeof(struct dns_ttl_rule), NULL, NULL, NULL, NULL, 0},
 	[DOMAIN_RULE_NAME] = {sizeof(struct dns_name_rule), NULL, NULL, NULL, NULL, 0},
 	[DOMAIN_RULE_TXT] = {sizeof(struct dns_txt_record_rule), NULL, _rule_txt_clone, NULL, _rule_txt_destroy, 0},
+	[DOMAIN_RULE_SOA_TTL] = {sizeof(struct dns_soa_ttl_rule), NULL, NULL, NULL, NULL, 0},
 };
 
 /* Auto-name counter for unnamed domain rules, starts at 10000 */
@@ -1073,6 +1074,36 @@ errout:
 	return -1;
 }
 
+static int _conf_domain_rule_soa_ttl(const char *domain, int soa_ttl)
+{
+	struct dns_soa_ttl_rule *soa_ttl_rule = NULL;
+
+	if (soa_ttl <= 0) {
+		return 0;
+	}
+
+	soa_ttl_rule = _new_dns_rule(DOMAIN_RULE_SOA_TTL);
+	if (soa_ttl_rule == NULL) {
+		goto errout;
+	}
+
+	soa_ttl_rule->soa_ttl = soa_ttl;
+
+	if (_config_domain_rule_add(domain, DOMAIN_RULE_SOA_TTL, soa_ttl_rule) != 0) {
+		goto errout;
+	}
+
+	_dns_rule_put(&soa_ttl_rule->head);
+
+	return 0;
+errout:
+	if (soa_ttl_rule != NULL) {
+		_dns_rule_put(&soa_ttl_rule->head);
+	}
+
+	return -1;
+}
+
 static int _conf_domain_rule_no_serve_expired(const char *domain)
 {
 	return _config_domain_rule_flag_set(domain, DOMAIN_FLAG_NO_SERVE_EXPIRED, 0);
@@ -1232,6 +1263,7 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 	int rr_ttl = 0;
 	int rr_ttl_min = 0;
 	int rr_ttl_max = 0;
+	int soa_ttl = 0;
 	const char *group = NULL;
 	char group_name[DNS_MAX_CONF_CNAME_LEN];
 	int has_explicit_name = 0;
@@ -1261,6 +1293,7 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 		{"no-ip-alias", no_argument, NULL, 257},
 		{"enable-cache", no_argument, NULL, 258},
 		{"no-ignore-ip", no_argument, NULL, 259},
+		{"soa-ttl", required_argument, NULL, 260},
 		{NULL, no_argument, NULL, 0}
 	};
 	/* clang-format on */
@@ -1520,6 +1553,13 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 
 			break;
 		}
+		case 260: {
+			soa_ttl = atoi(optarg);
+			if (soa_ttl > CONF_INT_MAX) {
+				soa_ttl = CONF_INT_MAX;
+			}
+			break;
+		}
 		default:
 			if (optind > optind_last) {
 				tlog(TLOG_WARN, "unknown domain-rules option: %s at '%s:%d'.", argv[optind - 1], conf_get_conf_file(),
@@ -1534,6 +1574,13 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 	if (rr_ttl > 0 || rr_ttl_min > 0 || rr_ttl_max > 0) {
 		if (_conf_domain_rule_rr_ttl(domain, rr_ttl, rr_ttl_min, rr_ttl_max) != 0) {
 			tlog(TLOG_ERROR, "set rr-ttl rule failed.");
+			goto errout;
+		}
+	}
+
+	if (soa_ttl > 0) {
+		if (_conf_domain_rule_soa_ttl(domain, soa_ttl) != 0) {
+			tlog(TLOG_ERROR, "set soa-ttl rule failed.");
 			goto errout;
 		}
 	}

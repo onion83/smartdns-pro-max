@@ -31,6 +31,8 @@ uint32_t _dns_server_get_rule_flags(struct dns_request *request);
 
 int _dns_server_get_conf_ttl(struct dns_request *request, int ttl);
 
+int _dns_server_get_soa_ttl(struct dns_request *request);
+
 void *_dns_server_get_dns_rule_ext(struct dns_request_domain_rule *domain_rule, enum domain_rule rule);
 
 void _dns_server_get_domain_rule(struct dns_request *request);

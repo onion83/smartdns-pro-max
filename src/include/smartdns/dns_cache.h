@@ -182,6 +182,12 @@ void dns_cache_flush(void);
  * If removed_count is not NULL, the number of removed entries is stored there. */
 int dns_cache_remove_by_suffix(const char *domain_suffix, int *removed_count);
 
+/* Remove all cache entries for the exact domain and query type. */
+int dns_cache_remove_by_domain_qtype(const char *domain, uint16_t qtype, int *removed_count);
+
+/* Remove all cache entries matching any (domain, qtype) pair in one pass. */
+int dns_cache_remove_by_domain_qtype_batch(const char **domains, const uint16_t *qtypes, int count, int *removed_count);
+
 void dns_cache_destroy(void);
 
 int dns_cache_load(const char *file);

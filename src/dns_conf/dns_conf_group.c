@@ -296,6 +296,7 @@ static int _config_rule_group_setup_value(struct dns_conf_group_info *group_info
 	group_rule->dualstack_ip_selection = 1;
 	group_rule->dns_dualstack_ip_selection_threshold = 10;
 	group_rule->dns_rr_ttl_min = 600;
+	group_rule->dns_soa_ttl = 30;
 	group_rule->dns_serve_expired = 1;
 
 	if (group_rule->dns_prefetch == 1) {

@@ -461,6 +461,22 @@ int _dns_server_get_conf_ttl(struct dns_request *request, int ttl)
 	return ttl;
 }
 
+int _dns_server_get_soa_ttl(struct dns_request *request)
+{
+	struct dns_soa_ttl_rule *soa_ttl_rule = _dns_server_get_dns_rule(request, DOMAIN_RULE_SOA_TTL);
+	if (soa_ttl_rule != NULL && soa_ttl_rule->soa_ttl > 0) {
+		rule_trace_add(request, "response", "soa-ttl", 0, "soa ttl rule: ttl=%d", soa_ttl_rule->soa_ttl);
+		return soa_ttl_rule->soa_ttl;
+	}
+
+	if (request->conf->dns_soa_ttl > 0) {
+		rule_trace_add(request, "response", "soa-ttl", 0, "soa ttl: ttl=%d", request->conf->dns_soa_ttl);
+		return request->conf->dns_soa_ttl;
+	}
+
+	return DNS_SERVER_SOA_TTL;
+}
+
 int _dns_server_get_reply_ttl(struct dns_request *request, int ttl)
 {
 	int reply_ttl = ttl;

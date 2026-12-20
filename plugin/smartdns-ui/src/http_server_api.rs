@@ -79,6 +79,7 @@ impl API {
         api.register(Method::PUT, "/api/cache/flush",  true, APIRoute!(API::api_cache_flush));
         api.register(Method::GET, "/api/cache/count",  true, APIRoute!(API::api_cache_count));
         api.register(Method::GET, "/api/cache/domains",  true, APIRoute!(API::api_cache_domains));
+        api.register(Method::DELETE, "/api/cache/domains",  true, APIRoute!(API::api_cache_domain_delete));
         api.register(Method::POST, "/api/auth/login",  false, APIRoute!(API::api_auth_login));
         api.register(Method::POST, "/api/auth/logout",  false, APIRoute!(API::api_auth_logout));
         api.register(Method::GET, "/api/auth/check",  true, APIRoute!(API::api_auth_check));
@@ -390,6 +391,56 @@ impl API {
         let domains = smartdns::get_cached_domains();
         let json = serde_json::json!({ "domains": domains }).to_string();
         API::response_build(StatusCode::OK, json)
+    }
+
+    /// API: DELETE /api/cache/domains?domain=...&qtype=...
+    ///   or DELETE /api/cache/domains with {"items":[{"domain":"...","qtype":1}]}
+    async fn api_cache_domain_delete(
+        _this: Arc<HttpServer>,
+        _param: APIRouteParam,
+        req: Request<body::Incoming>,
+    ) -> Result<Response<Full<Bytes>>, HttpError> {
+        let params = API::get_params(&req);
+        let body_bytes = req.into_body().collect().await?.to_bytes();
+
+        let removed = if !body_bytes.is_empty() {
+            let value: serde_json::Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => return API::response_error(StatusCode::BAD_REQUEST, "Invalid parameter."),
+            };
+            let entries = match value.get("items").and_then(|v| v.as_array()) {
+                Some(v) if !v.is_empty() => v,
+                _ => return API::response_error(StatusCode::BAD_REQUEST, "Invalid parameter."),
+            };
+            let mut items: Vec<(String, u16)> = Vec::new();
+            for entry in entries {
+                let domain = match entry.get("domain").and_then(|v| v.as_str()) {
+                    Some(v) if !v.is_empty() => v.to_string(),
+                    _ => return API::response_error(StatusCode::BAD_REQUEST, "Invalid parameter."),
+                };
+                let qtype = match entry.get("qtype").and_then(|v| v.as_u64()) {
+                    Some(v) if v <= u16::MAX as u64 => v as u16,
+                    _ => return API::response_error(StatusCode::BAD_REQUEST, "Invalid parameter."),
+                };
+                items.push((domain, qtype));
+            }
+            smartdns::delete_cached_domains(&items)
+        } else {
+            let domain = match params.get("domain") {
+                Some(v) if !v.is_empty() => v.clone(),
+                _ => return API::response_error(StatusCode::BAD_REQUEST, "Invalid parameter."),
+            };
+            let qtype = match API::params_parser_value::<u16>(params.get("qtype")) {
+                Some(v) => v,
+                None => return API::response_error(StatusCode::BAD_REQUEST, "Invalid parameter."),
+            };
+            smartdns::delete_cached_domain(&domain, qtype)
+        };
+
+        if removed == 0 {
+            return API::response_error(StatusCode::NOT_FOUND, "Not found");
+        }
+        API::response_build(StatusCode::NO_CONTENT, "".to_string())
     }
 
     async fn api_auth_logout(

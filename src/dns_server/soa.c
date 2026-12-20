@@ -21,6 +21,7 @@
 #include "dns_server.h"
 #include "request.h"
 #include "rules.h"
+#include "rule_trace.h"
 
 #include "smartdns/dns_stats.h"
 
@@ -109,7 +110,11 @@ int _dns_server_reply_SOA_ext(int rcode, struct dns_request *request)
 	/* return SOA record */
 	request->rcode = rcode;
 	if (request->ip_ttl <= 0) {
-		request->ip_ttl = DNS_SERVER_SOA_TTL;
+		request->ip_ttl = _dns_server_get_soa_ttl(request);
+	}
+	if ((unsigned int)request->ip_ttl > request->soa.minimum) {
+		rule_trace_add(request, "response", "soa-minimum", 0, "soa minimum raised from %u to %u",
+					   request->soa.minimum, request->ip_ttl);
 	}
 	request->has_soa = 1;
 

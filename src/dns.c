@@ -1024,7 +1024,8 @@ int dns_add_SOA(struct dns_packet *packet, dns_rr_type type, const char *domain,
 	 *| expire       |
 	 *| minimum      |
 	 */
-	unsigned char data[sizeof(*soa)];
+	struct dns_soa soa_data;
+	unsigned char data[sizeof(soa_data)];
 	unsigned char *ptr = data;
 	int len = 0;
 
@@ -1032,19 +1033,24 @@ int dns_add_SOA(struct dns_packet *packet, dns_rr_type type, const char *domain,
 		return -1;
 	}
 
-	safe_strncpy((char *)ptr, soa->mname, DNS_MAX_CNAME_LEN);
-	ptr += strnlen(soa->mname, DNS_MAX_CNAME_LEN - 1) + 1;
-	safe_strncpy((char *)ptr, soa->rname, DNS_MAX_CNAME_LEN);
-	ptr += strnlen(soa->rname, DNS_MAX_CNAME_LEN - 1) + 1;
-	memcpy(ptr, &soa->serial, sizeof(unsigned int));
+	memcpy(&soa_data, soa, sizeof(soa_data));
+	if (ttl > 0 && soa_data.minimum < (unsigned int)ttl) {
+		soa_data.minimum = (unsigned int)ttl;
+	}
+
+	safe_strncpy((char *)ptr, soa_data.mname, DNS_MAX_CNAME_LEN);
+	ptr += strnlen(soa_data.mname, DNS_MAX_CNAME_LEN - 1) + 1;
+	safe_strncpy((char *)ptr, soa_data.rname, DNS_MAX_CNAME_LEN);
+	ptr += strnlen(soa_data.rname, DNS_MAX_CNAME_LEN - 1) + 1;
+	memcpy(ptr, &soa_data.serial, sizeof(unsigned int));
 	ptr += 4;
-	memcpy(ptr, &soa->refresh, sizeof(unsigned int));
+	memcpy(ptr, &soa_data.refresh, sizeof(unsigned int));
 	ptr += 4;
-	memcpy(ptr, &soa->retry, sizeof(unsigned int));
+	memcpy(ptr, &soa_data.retry, sizeof(unsigned int));
 	ptr += 4;
-	memcpy(ptr, &soa->expire, sizeof(unsigned int));
+	memcpy(ptr, &soa_data.expire, sizeof(unsigned int));
 	ptr += 4;
-	memcpy(ptr, &soa->minimum, sizeof(unsigned int));
+	memcpy(ptr, &soa_data.minimum, sizeof(unsigned int));
 	ptr += 4;
 	len = ptr - data;
 

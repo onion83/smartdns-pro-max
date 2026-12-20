@@ -51,6 +51,7 @@ static const char *_rule_trace_action_names[DOMAIN_RULE_MAX] = {
 	/* DOMAIN_RULE_NAME is deliberately absent: a rule name is attribution
 	 * metadata carried in event->rule_name, not an action. */
 	[DOMAIN_RULE_TXT] = "txt",
+	[DOMAIN_RULE_SOA_TTL] = "soa-ttl",
 };
 
 /* The upstream DOMAIN_RULE_FLAGS slot is a 24-bit mask, not an action. The

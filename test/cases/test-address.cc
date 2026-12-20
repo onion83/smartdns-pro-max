@@ -114,6 +114,55 @@ address /c.com/#
 			  "a.gtld-servers.net. nstld.verisign-grs.com. 1800 1800 900 604800 86400");
 }
 
+TEST_F(Address, soa_ttl)
+{
+	smartdns::MockServer server_upstream;
+	smartdns::Server server;
+
+	server_upstream.Start("udp://0.0.0.0:61054", [&](struct smartdns::ServerRequestContext *request) {
+		(void)request;
+		return smartdns::SERVER_REQUEST_SOA;
+	});
+
+	server.Start(R"""(bind [::]:60054
+server 127.0.0.1:61054
+speed-check-mode none
+soa-ttl 120
+address /a.com/#
+address /b.com/#
+address /c.com/#
+address /d.com/#
+domain-rules /b.com/ -soa-ttl 240
+domain-rules /c.com/ -soa-ttl 0
+domain-rules /d.com/ -soa-ttl 100000
+)""");
+
+	smartdns::Client client;
+	ASSERT_TRUE(client.Query("a.com A", 60054));
+	ASSERT_EQ(client.GetAuthorityNum(), 1);
+	EXPECT_EQ(client.GetAuthority()[0].GetTTL(), 120);
+	EXPECT_EQ(client.GetAuthority()[0].GetData(),
+			  "a.gtld-servers.net. nstld.verisign-grs.com. 1800 1800 900 604800 86400");
+
+	ASSERT_TRUE(client.Query("b.com A", 60054));
+	ASSERT_EQ(client.GetAuthorityNum(), 1);
+	EXPECT_EQ(client.GetAuthority()[0].GetTTL(), 240);
+	EXPECT_EQ(client.GetAuthority()[0].GetData(),
+			  "a.gtld-servers.net. nstld.verisign-grs.com. 1800 1800 900 604800 86400");
+
+	ASSERT_TRUE(client.Query("c.com A", 60054));
+	ASSERT_EQ(client.GetAuthorityNum(), 1);
+	EXPECT_EQ(client.GetAuthority()[0].GetTTL(), 120);
+	EXPECT_EQ(client.GetAuthority()[0].GetData(),
+			  "a.gtld-servers.net. nstld.verisign-grs.com. 1800 1800 900 604800 86400");
+
+	ASSERT_TRUE(client.Query("d.com A", 60054));
+	ASSERT_EQ(client.GetAuthorityNum(), 1);
+	EXPECT_EQ(client.GetAuthority()[0].GetTTL(), 100000);
+	EXPECT_EQ(client.GetAuthority()[0].GetData(),
+			  "a.gtld-servers.net. nstld.verisign-grs.com. 1800 1800 900 604800 100000");
+}
+
 TEST_F(Address, ip)
 {
 	smartdns::MockServer server_upstream;

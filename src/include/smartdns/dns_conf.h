@@ -101,6 +101,7 @@ enum domain_rule {
 	DOMAIN_RULE_TTL,           /* TTL control */
 	DOMAIN_RULE_NAME,          /* Rule name for debugging */
 	DOMAIN_RULE_TXT,           /* TXT record */
+	DOMAIN_RULE_SOA_TTL,       /* SOA record TTL */
 
 	DOMAIN_RULE_MAX,
 };
@@ -250,6 +251,11 @@ struct dns_ttl_rule {
 	int ttl;
 	int ttl_max;
 	int ttl_min;
+};
+
+struct dns_soa_ttl_rule {
+	struct dns_rule head;
+	int soa_ttl;
 };
 
 struct dns_nftset_name {
@@ -418,6 +424,8 @@ struct domain_rule_resolve_chain {
 	char final_cname[DNS_MAX_CNAME_LEN];          /* CNAME if no IPs */
 	char final_from[DNS_SERVER_INFO_STR_LEN];     /* which server provided the answer */
 	unsigned int final_ttl;                        /* TTL of the final answer */
+	unsigned int soa_ttl;                          /* effective SOA RR TTL, 0 when not an SOA reply */
+	unsigned int soa_minimum;                      /* effective SOA minimum field */
 	unsigned int final_ping_ms;                    /* ping time to the answering server */
 	int speed_check_enabled;                       /* non-zero if speed check applies to this domain */
 	enum response_mode_type response_mode;          /* response mode for this domain */
@@ -674,6 +682,7 @@ struct dns_conf_group {
 	int dns_rr_ttl_min;
 	int dns_rr_ttl_max;
 	int dns_local_ttl;
+	int dns_soa_ttl;
 	int dns_force_no_cname;
 	int dns_prefetch;
 	int dns_serve_expired;

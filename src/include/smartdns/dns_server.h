@@ -67,6 +67,9 @@ struct dns_result {
 	const char *rdata;
 	/* TTL of the matching answer record, 0 when unknown */
 	unsigned int ttl;
+	/* SOA response TTL and effective SOA minimum, 0 when no SOA reply */
+	unsigned int soa_ttl;
+	unsigned int soa_minimum;
 };
 
 /* query result notify function */

@@ -546,6 +546,13 @@ static int _dns_result_callback(struct dns_server_post_context *context)
 	result.addr_type = request->qtype;
 	result.ip = ip;
 	result.has_soa = request->has_soa | context->do_force_soa;
+	if (result.has_soa && request->ip_ttl > 0) {
+		result.soa_ttl = (unsigned int)request->ip_ttl;
+		result.soa_minimum = request->soa.minimum;
+		if (result.soa_minimum < result.soa_ttl) {
+			result.soa_minimum = result.soa_ttl;
+		}
+	}
 	result.ping_time = ping_time;
 	result.ip_num = 0;
 

@@ -1087,6 +1087,46 @@ pub fn get_cached_domains() -> Vec<CachedDomainInfo> {
     domains
 }
 
+pub fn delete_cached_domain(domain: &str, qtype: u16) -> i32 {
+    let domain_cstr = match CString::new(domain) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    let mut removed: c_int = 0;
+    unsafe {
+        smartdns_c::dns_cache_remove_by_domain_qtype(domain_cstr.as_ptr(), qtype, &mut removed);
+    }
+    removed
+}
+
+pub fn delete_cached_domains(items: &[(String, u16)]) -> i32 {
+    if items.is_empty() {
+        return 0;
+    }
+    let mut domain_cstrs: Vec<CString> = Vec::new();
+    let mut qtypes: Vec<u16> = Vec::new();
+    for (domain, qtype) in items {
+        if let Ok(v) = CString::new(domain.as_str()) {
+            domain_cstrs.push(v);
+            qtypes.push(*qtype);
+        }
+    }
+    if domain_cstrs.is_empty() {
+        return 0;
+    }
+    let mut domain_ptrs: Vec<*const c_char> = domain_cstrs.iter().map(|v| v.as_ptr()).collect();
+    let mut removed: c_int = 0;
+    unsafe {
+        smartdns_c::dns_cache_remove_by_domain_qtype_batch(
+            domain_ptrs.as_mut_ptr(),
+            qtypes.as_ptr(),
+            domain_ptrs.len() as c_int,
+            &mut removed,
+        );
+    }
+    removed
+}
+
 /// Manually declared FFI types for dns_server_trace_domain() (dns_server.h) and
 /// the chain struct it fills (dns_conf.h).
 /// These mirror the C struct layouts exactly (must match the C constants).
@@ -1152,6 +1192,8 @@ struct DomainRuleResolveChain {
     final_cname: [u8; DNS_MAX_CNAME_LEN],
     final_from: [u8; DNS_SERVER_INFO_STR_LEN],
     final_ttl: u32,
+    soa_ttl: u32,
+    soa_minimum: u32,
     final_ping_ms: u32,
     speed_check_enabled: i32,
     response_mode: i32,
@@ -1312,6 +1354,8 @@ pub fn trace_domain_chain(
             "final_cname": cstr(&chain.final_cname),
             "final_from": cstr(&chain.final_from),
             "final_ttl": chain.final_ttl,
+            "soa_ttl": chain.soa_ttl,
+            "soa_minimum": chain.soa_minimum,
             "final_ping_ms": chain.final_ping_ms,
             "query_qtype": chain.query_qtype,
             "final_data": cstr(&chain.final_data),

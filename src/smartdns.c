@@ -1171,6 +1171,9 @@ static void _print_chain_final(const struct domain_rule_resolve_chain *chain)
 	} else {
 		printf("\xe6\x97\xa0\xe5\x93\x8d\xe5\xba\x94");
 	}
+	if (chain->soa_ttl > 0) {
+		printf(" (SOA TTL=%u, minimum=%u)", chain->soa_ttl, chain->soa_minimum);
+	}
 }
 
 /**
@@ -1832,6 +1835,9 @@ static int _smartdns_trace_domain_rule(const char *domain, int qtype, int clear_
 	}
 	printf("-------------------------\n  final: rcode=%d ips=%s TTL=%u\n", chain.final_rcode,
 		   chain.final_ips[0] != '\0' ? chain.final_ips : "-", chain.final_ttl);
+	if (chain.soa_ttl > 0) {
+		printf("  soa: ttl=%u minimum=%u\n", chain.soa_ttl, chain.soa_minimum);
+	}
 	{
 		struct trace_graph graph;
 		_trace_graph_build(&chain, &graph);

@@ -236,9 +236,14 @@ pub fn dns_log_out(level: LogLevel, file: &str, line: u32, message: &str) {
     let filename_only = std::path::Path::new(file)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap();
-    let file_cstring = CString::new(filename_only).expect("Failed to convert to CString");
-    let message_cstring = CString::new(message).expect("Failed to convert to CString");
+        .unwrap_or(file);
+    // Log messages can contain NUL bytes from network data; with
+    // panic="abort" an expect() here kills the whole process. Strip NULs
+    // and fall back instead of panicking.
+    let file_cstring = CString::new(filename_only.replace('\0', ""))
+        .unwrap_or_else(|_| CString::new("unknown").unwrap());
+    let message_cstring = CString::new(message.replace('\0', ""))
+        .unwrap_or_else(|_| CString::new("").unwrap());
 
     unsafe {
         smartdns_c::smartdns_plugin_log(

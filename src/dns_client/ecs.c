@@ -42,6 +42,7 @@ static int _dns_client_setup_ecs(char *ip, int subnet, struct dns_client_ecs *ec
 		struct sockaddr_in6 *addr_in6 = NULL;
 		addr_in6 = (struct sockaddr_in6 *)&addr;
 		if (IN6_IS_ADDR_V4MAPPED(&addr_in6->sin6_addr)) {
+			memcpy(&ecs->ecs.addr, addr_in6->sin6_addr.s6_addr + 12, 4);
 			ecs->ecs.source_prefix = subnet;
 			ecs->ecs.scope_prefix = 0;
 			ecs->ecs.family = DNS_OPT_ECS_FAMILY_IPV4;
@@ -50,7 +51,7 @@ static int _dns_client_setup_ecs(char *ip, int subnet, struct dns_client_ecs *ec
 			memcpy(&ecs->ecs.addr, addr_in6->sin6_addr.s6_addr, 16);
 			ecs->ecs.source_prefix = subnet;
 			ecs->ecs.scope_prefix = 0;
-			ecs->ecs.family = DNS_ADDR_FAMILY_IPV6;
+			ecs->ecs.family = DNS_OPT_ECS_FAMILY_IPV6;
 			ecs->enable = 1;
 		}
 	} break;

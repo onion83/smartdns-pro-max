@@ -383,6 +383,9 @@ static int _proxy_handshake_socks5_create_udp_fd(struct proxy_conn *proxy_conn)
 	}
 
 	gai = _proxy_getaddr(gai_host, 0, SOCK_DGRAM, 0);
+	if (gai == NULL) {
+		goto errout;
+	}
 	udp_fd = socket(gai->ai_family, gai->ai_socktype | SOCK_CLOEXEC, 0);
 	if (udp_fd < 0) {
 		goto errout;
@@ -465,7 +468,11 @@ static proxy_handshake_state _proxy_handshake_socks5_reply_connect_addr(struct p
 			addr_len = proxy_conn->server_info->server_addrlen;
 			addr.ss_family = proxy_conn->server_info->server_addr.ss_family;
 		} else {
-			getaddr_by_host(proxy_conn->host, (struct sockaddr *)&addr, &addr_len);
+			memset(&addr, 0, sizeof(addr));
+			if (getaddr_by_host(proxy_conn->host, (struct sockaddr *)&addr, &addr_len) != 0) {
+				tlog(TLOG_ERROR, "get proxy host %s address failed.", proxy_conn->host);
+				return PROXY_HANDSHAKE_ERR;
+			}
 		}
 
 		switch (addr.ss_family) {
@@ -567,7 +574,7 @@ static proxy_handshake_state _proxy_handshake_socks5(struct proxy_conn *proxy_co
 	} break;
 	case PROXY_CONN_INIT_ACK:
 		len = recv(proxy_conn->fd, proxy_conn->buffer.buffer + proxy_conn->buffer.len,
-				   sizeof(proxy_conn->buffer.buffer), 0);
+				   sizeof(proxy_conn->buffer.buffer) - proxy_conn->buffer.len, 0);
 		if (len <= 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
 				return PROXY_HANDSHAKE_WANT_READ;
@@ -619,7 +626,7 @@ static proxy_handshake_state _proxy_handshake_socks5(struct proxy_conn *proxy_co
 		break;
 	case PROXY_CONN_AUTH_ACK:
 		len = recv(proxy_conn->fd, proxy_conn->buffer.buffer + proxy_conn->buffer.len,
-				   sizeof(proxy_conn->buffer.buffer), 0);
+				   sizeof(proxy_conn->buffer.buffer) - proxy_conn->buffer.len, 0);
 		if (len <= 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
 				return PROXY_HANDSHAKE_WANT_READ;
@@ -667,7 +674,7 @@ static proxy_handshake_state _proxy_handshake_socks5(struct proxy_conn *proxy_co
 
 		int addr_len = 0;
 		len = recv(proxy_conn->fd, proxy_conn->buffer.buffer + proxy_conn->buffer.len,
-				   sizeof(proxy_conn->buffer.buffer), 0);
+				   sizeof(proxy_conn->buffer.buffer) - proxy_conn->buffer.len, 0);
 		if (len <= 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
 				return PROXY_HANDSHAKE_WANT_READ;
@@ -697,7 +704,7 @@ static proxy_handshake_state _proxy_handshake_socks5(struct proxy_conn *proxy_co
 		}
 
 		if (recv_buff[1] != 0) {
-			if (recv_buff[1] <= (sizeof(proxy_socks5_status_code) / sizeof(proxy_socks5_status_code[0]))) {
+			if (recv_buff[1] < (sizeof(proxy_socks5_status_code) / sizeof(proxy_socks5_status_code[0]))) {
 				PROXY_THROTTLED_ERROR_LOG(last_error_log_time, "server %s reply failed, error-code: %s",
 										  proxy_conn->server_info->proxy_name,
 										  proxy_socks5_status_code[(int)recv_buff[1]]);
@@ -819,7 +826,12 @@ static int _proxy_handshake_http(struct proxy_conn *proxy_conn)
 		struct sockaddr_storage addr;
 
 		socklen_t addr_len = sizeof(addr);
-		getaddr_by_host(proxy_conn->host, (struct sockaddr *)&addr, &addr_len);
+		memset(&addr, 0, sizeof(addr));
+		if (!proxy_conn->server_info->info.use_domain &&
+			getaddr_by_host(proxy_conn->host, (struct sockaddr *)&addr, &addr_len) != 0) {
+			tlog(TLOG_ERROR, "get proxy host %s address failed.", proxy_conn->host);
+			return PROXY_HANDSHAKE_ERR;
+		}
 
 		if (proxy_conn->server_info->info.use_domain) {
 			snprintf(connecthost, sizeof(connecthost), "%s:%d", proxy_conn->host, proxy_conn->port);
@@ -872,7 +884,7 @@ static int _proxy_handshake_http(struct proxy_conn *proxy_conn)
 		}
 
 		len = recv(proxy_conn->fd, proxy_conn->buffer.buffer + proxy_conn->buffer.len,
-				   sizeof(proxy_conn->buffer.buffer), 0);
+				   sizeof(proxy_conn->buffer.buffer) - proxy_conn->buffer.len, 0);
 		if (len <= 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
 				ret = PROXY_HANDSHAKE_WANT_READ;
@@ -1047,7 +1059,7 @@ int proxy_conn_recvfrom(struct proxy_conn *proxy_conn, void *buf, size_t len, in
 	}
 
 	ret = recvfrom(proxy_conn->udp_fd, buffer, sizeof(buffer), MSG_NOSIGNAL, NULL, NULL);
-	if (ret <= 0) {
+	if (ret < 4) {
 		return -1;
 	}
 

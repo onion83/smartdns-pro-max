@@ -91,7 +91,7 @@ int _conf_domain_rule_https_record(const char *domain, const char *host)
 		goto errout;
 	}
 
-	if (conf_parse_key_values(buff, &key_num, keys, value) != 0) {
+	if (conf_parse_key_values(buff, &key_num, keys, value, (int)(sizeof(keys) / sizeof(keys[0]))) != 0) {
 		tlog(TLOG_ERROR, "input format error, don't have key-value.");
 		goto errout;
 	}

@@ -181,6 +181,9 @@ static int _ipset_operate(const char *ipset_name, const unsigned char addr[], in
 			nanosleep(&waiter, NULL);
 			continue;
 		}
+
+		/* Any other error is permanent; retrying spins forever. */
+		break;
 	}
 
 	return rc;

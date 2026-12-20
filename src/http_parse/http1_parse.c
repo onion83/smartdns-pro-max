@@ -265,7 +265,15 @@ int http_head_parse_http1_1(struct http_head *http_head, const uint8_t *data, in
 					const char *content_len = NULL;
 					content_len = http_head_get_fields_value(http_head, "Content-Length");
 					if (content_len) {
-						http_head->expect_data_len = atol(content_len);
+						/* Strict parse: atol truncates 4294967297 to 1 on
+						 * 32-bit long and accepts trailing garbage, both of
+						 * which misplace the body boundary. */
+						char *endptr = NULL;
+						long parsed_len = strtol(content_len, &endptr, 10);
+						if (endptr == content_len || *endptr != '\0' || parsed_len < 0 || parsed_len > INT_MAX) {
+							return -2;
+						}
+						http_head->expect_data_len = (int)parsed_len;
 					} else {
 						http_head->expect_data_len = 0;
 					}

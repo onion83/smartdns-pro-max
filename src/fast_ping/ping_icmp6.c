@@ -161,7 +161,7 @@ struct fast_ping_packet *_fast_ping_icmp6_packet(struct ping_host_struct *ping_h
 	}
 
 	icmp_len = data_len;
-	if (icmp_len < 16) {
+	if (icmp_len < (int)sizeof(struct fast_ping_packet)) {
 		tlog(TLOG_ERROR, "length is invalid, %d", icmp_len);
 		return NULL;
 	}

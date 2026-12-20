@@ -1813,7 +1813,17 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 		if (changed_names_len > 0 && changed_names_len < (int)sizeof(changed_names) - 3) {
 			changed_names_len += snprintf(changed_names + changed_names_len, sizeof(changed_names) - changed_names_len, ", ");
 		}
-		changed_names_len += snprintf(changed_names + changed_names_len, sizeof(changed_names) - changed_names_len, "%s", dat->name);
+		if (changed_names_len < (int)sizeof(changed_names) - 1) {
+			int written = snprintf(changed_names + changed_names_len, sizeof(changed_names) - changed_names_len, "%s", dat->name);
+			/* snprintf returns the would-be length; clamp so the next
+			 * iteration's remaining size cannot underflow. */
+			if (written > 0) {
+				changed_names_len += written;
+				if (changed_names_len >= (int)sizeof(changed_names)) {
+					changed_names_len = (int)sizeof(changed_names) - 1;
+				}
+			}
+		}
 	}
 
 	const char *algo_name = (geosite_updater.diff_algo == GEOSITE_DIFF_CRC32) ? "crc32" :

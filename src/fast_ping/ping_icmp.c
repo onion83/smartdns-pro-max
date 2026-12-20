@@ -284,7 +284,9 @@ struct fast_ping_packet *_fast_ping_icmp_packet(struct ping_host_struct *ping_ho
 
 	icmp = &packet->icmp;
 	icmp_len = data_len - hlen;
-	if (icmp_len < 16) {
+	/* sid/seq live in the payload past the ICMP header; a short echo reply
+	 * must not be matched against stale/uninitialized buffer contents. */
+	if (icmp_len < (int)sizeof(struct fast_ping_packet)) {
 		tlog(TLOG_ERROR, "length is invalid, %d", icmp_len);
 		return NULL;
 	}

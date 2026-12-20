@@ -168,7 +168,7 @@ static int _config_ipset_setvalue(struct dns_ipset_names *ipsets, const char *ip
 		goto errout;
 	}
 
-	for (char *tok = strtok(copied_name, ","); tok && ipset_num <= 2; tok = strtok(NULL, ",")) {
+	for (char *tok = strtok(copied_name, ","); tok && ipset_num < 2; tok = strtok(NULL, ",")) {
 		if (tok[0] == '#') {
 			if (strncmp(tok, "#6:", 3U) == 0) {
 				ipset_rule_array[ipset_num] = &ipsets->ipv6;

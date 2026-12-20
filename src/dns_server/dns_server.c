@@ -776,7 +776,7 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 {
 	struct _dns_trace_query_ctx *ctx = NULL;
 	struct rule_trace *trace = NULL;
-	struct dns_server_query_option query_option;
+	struct dns_server_query_option query_option = {0};
 	struct domain_rule_check_result rule_result;
 	struct timespec deadline;
 	int ret = -1;

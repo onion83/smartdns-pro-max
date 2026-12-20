@@ -201,7 +201,7 @@ static int _config_nftset_setvalue(struct dns_nftset_names *nftsets, const char 
 		goto errout;
 	}
 
-	for (char *tok = strtok(copied_name, ","); tok && nftset_num <= 2; tok = strtok(NULL, ",")) {
+	for (char *tok = strtok(copied_name, ","); tok && nftset_num < 2; tok = strtok(NULL, ",")) {
 		char *saveptr = NULL;
 		char *tok_set = NULL;
 

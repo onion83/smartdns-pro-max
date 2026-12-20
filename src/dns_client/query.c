@@ -255,7 +255,11 @@ int _dns_client_query_parser_options(struct dns_query_struct *query, struct dns_
 		struct dns_opt_ecs *ecs = NULL;
 
 		ecs = &query->ecs.ecs;
-		getaddr_by_host(options->ecs_ip.ip, (struct sockaddr *)&addr, &addr_len);
+		memset(&addr, 0, sizeof(addr));
+		if (getaddr_by_host(options->ecs_ip.ip, (struct sockaddr *)&addr, &addr_len) != 0) {
+			tlog(TLOG_WARN, "ECS ip %s is invalid.", options->ecs_ip.ip);
+			return -1;
+		}
 
 		query->ecs.enable = 1;
 		ecs->source_prefix = options->ecs_ip.subnet;

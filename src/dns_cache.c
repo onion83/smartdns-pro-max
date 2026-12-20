@@ -1107,6 +1107,12 @@ static int _dns_cache_print(struct dns_cache_record *cache_record, struct dns_ca
 
 		if (dns_decode(packet, DNS_PACKSIZE, cache_data->data, cache_data->head.size) == 0) {
 			total_len = snprintf(ip_msg, left_len, ", result: ");
+			if (total_len < 0 || total_len >= left_len) {
+				total_len = 0;
+				left_len = 0;
+			} else {
+				left_len -= total_len;
+			}
 			for (j = 1; j < DNS_RRS_OPT && packet; j++) {
 				rrs = dns_get_rrs_start(packet, j, &rr_count);
 				for (i = 0; i < rr_count && rrs && left_len > 0; i++, rrs = dns_get_rrs_next(packet, rrs)) {

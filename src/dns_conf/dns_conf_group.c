@@ -380,7 +380,11 @@ int _config_current_group_push_default(void)
 
 int _config_current_group_pop_to(struct dns_conf_group_info *group_info)
 {
-	while (dns_conf_current_group_info != NULL && dns_conf_current_group_info != group_info) {
+	/* _config_current_group_pop() stops at the default group without
+	 * changing state, so popping towards a target that is not on the
+	 * stack would spin forever. Bail out at the default group. */
+	while (dns_conf_current_group_info != NULL && dns_conf_current_group_info != group_info &&
+		   dns_conf_current_group_info != dns_conf_default_group_info) {
 		_config_current_group_pop();
 	}
 

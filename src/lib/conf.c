@@ -61,13 +61,13 @@ const char *conf_get_conf_fullpath(const char *path, char *fullpath, size_t path
 	}
 
 	if (path[0] == '/') {
-		strncpy(fullpath, path, path_len);
+		snprintf(fullpath, path_len, "%s", path);
 		return fullpath;
 	}
 
 	conf_file = conf_get_conf_file();
 	if (conf_file == NULL) {
-		strncpy(fullpath, path, path_len);
+		snprintf(fullpath, path_len, "%s", path);
 		return fullpath;
 	}
 
@@ -75,11 +75,12 @@ const char *conf_get_conf_fullpath(const char *path, char *fullpath, size_t path
 	file_path_dir[PATH_MAX - 1] = 0;
 	get_dir_name(file_path_dir);
 	if (file_path_dir[0] == '\0') {
-		strncpy(fullpath, path, path_len);
+		snprintf(fullpath, path_len, "%s", path);
 		return fullpath;
 	}
 
-	if (snprintf(fullpath, PATH_MAX, "%s/%s", file_path_dir, path) < 0) {
+	/* Callers pass buffers smaller than PATH_MAX; honour path_len. */
+	if (snprintf(fullpath, path_len, "%s/%s", file_path_dir, path) < 0) {
 		return NULL;
 	}
 
@@ -332,7 +333,7 @@ void conf_getopt_reset(void)
 	optopt = 0;
 }
 
-int conf_parse_key_values(char *line, int *key_num, char **keys, char **values)
+int conf_parse_key_values(char *line, int *key_num, char **keys, char **values, int max_keys)
 {
 	int count = 0;
 	char *ptr = line;
@@ -343,7 +344,7 @@ int conf_parse_key_values(char *line, int *key_num, char **keys, char **values)
 	int inquote = 0;
 	int end = 0;
 
-	if (line == NULL || key_num == NULL || keys == NULL || values == NULL) {
+	if (line == NULL || key_num == NULL || keys == NULL || values == NULL || max_keys <= 0) {
 		return -1;
 	}
 
@@ -381,6 +382,9 @@ int conf_parse_key_values(char *line, int *key_num, char **keys, char **values)
 				}
 				value = ptr;
 				filed_stage = 1;
+				if (count >= max_keys) {
+					goto errout;
+				}
 				keys[count] = key;
 				values[count] = value;
 				if (*ptr == '\0' || *ptr == ',') {
@@ -396,6 +400,9 @@ int conf_parse_key_values(char *line, int *key_num, char **keys, char **values)
 					goto errout;
 				}
 				filed_stage = 0;
+				if (count >= max_keys) {
+					goto errout;
+				}
 				keys[count] = key;
 				values[count] = value;
 				count++;
@@ -424,7 +431,7 @@ errout:
 	return -1;
 }
 
-static int conf_parse_args(char *key, char *value, int *argc, char **argv)
+static int conf_parse_args(char *key, char *value, int *argc, char **argv, int max_argc)
 {
 	char *start = NULL;
 	char *ptr = value;
@@ -463,6 +470,9 @@ static int conf_parse_args(char *key, char *value, int *argc, char **argv)
 		}
 
 		if (*ptr == sep_flag && start) {
+			if (count >= max_argc - 1) {
+				return -1;
+			}
 			argv[count] = start;
 			*ptr = '\0';
 			ptr++;
@@ -476,6 +486,9 @@ static int conf_parse_args(char *key, char *value, int *argc, char **argv)
 	}
 
 	if (start != ptr && start) {
+		if (count >= max_argc - 1) {
+			return -1;
+		}
 		argv[count] = start;
 		count++;
 	}
@@ -632,7 +645,7 @@ static int load_conf_file(const char *file, const struct config_item *items, con
 				continue;
 			}
 
-			if (conf_parse_args(key, value, &argc, argv) != 0) {
+			if (conf_parse_args(key, value, &argc, argv, (int)(sizeof(argv) / sizeof(argv[0]))) != 0) {
 				continue;
 			}
 

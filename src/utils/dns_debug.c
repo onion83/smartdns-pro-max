@@ -88,6 +88,10 @@ int dns_packet_save(const char *dir, const char *type, const char *from, const v
 			 ptm->tm_year + 1900, ptm->tm_mon + 1, ptm->tm_mday, ptm->tm_hour, ptm->tm_min, ptm->tm_sec,
 			 (int)(tm_val.tv_usec / 1000));
 
+	if (packet == NULL || packet_len < 0 || packet_len > PACKET_BUF_SIZE - 512) {
+		return -1;
+	}
+
 	data = malloc(PACKET_BUF_SIZE);
 	if (data == NULL) {
 		return -1;

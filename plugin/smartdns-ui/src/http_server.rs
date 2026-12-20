@@ -714,9 +714,12 @@ impl HttpServer {
         }
 
         let if_none_match = req.headers().get("If-None-Match");
-        if if_none_match.is_some() && file_meta.is_some() {
-            let etag = fn_get_etag(&file_meta.as_ref().unwrap());
-            if etag == if_none_match.unwrap().to_str().unwrap() {
+        if let (Some(if_none_match), Some(meta)) = (if_none_match, file_meta.as_ref()) {
+            let etag = fn_get_etag(meta);
+            // A non-UTF8 header value simply never matches; unwrapping it
+            // would panic, and panic="abort" takes down the whole process
+            // on an unauthenticated static-file request.
+            if if_none_match.to_str().map_or(false, |value| value == etag) {
                 let mut response = Response::new(Full::new(Bytes::from("")));
                 *response.status_mut() = StatusCode::NOT_MODIFIED;
                 return Ok(response);

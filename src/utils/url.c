@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "smartdns/dns.h"
 #include "smartdns/util.h"
 
 #include <ctype.h>
@@ -86,6 +87,9 @@ int parse_uri_ext(const char *value, char *scheme, char *user, char *password, c
 	scheme_end = strstr(value, "://");
 	if (scheme_end) {
 		field_len = scheme_end - value;
+		if (field_len >= DNS_MAX_CNAME_LEN) {
+			return -1;
+		}
 		if (scheme) {
 			memcpy(scheme, value, field_len);
 			scheme[field_len] = 0;
@@ -160,6 +164,9 @@ int parse_ip(const char *value, char *ip, int *port)
 		}
 
 		offset = bracket_end - value - 1;
+		if (offset < 0 || offset >= MAX_IP_LEN) {
+			return -1;
+		}
 		memcpy(ip, value + 1, offset);
 		ip[offset] = 0;
 
@@ -169,17 +176,28 @@ int parse_ip(const char *value, char *ip, int *port)
 		}
 	} else if (colon && strstr(colon + 1, ":")) {
 		/* ipv6 without port */
-		strncpy(ip, value, MAX_IP_LEN);
+		if (strnlen(value, MAX_IP_LEN) >= MAX_IP_LEN) {
+			return -1;
+		}
+		strncpy(ip, value, MAX_IP_LEN - 1);
+		ip[MAX_IP_LEN - 1] = '\0';
 		colon = NULL;
 	} else {
 		/* ipv4 */
 		colon = strstr(value, ":");
 		if (colon == NULL) {
 			/* without port */
-			strncpy(ip, value, MAX_IP_LEN);
+			if (strnlen(value, MAX_IP_LEN) >= MAX_IP_LEN) {
+				return -1;
+			}
+			strncpy(ip, value, MAX_IP_LEN - 1);
+			ip[MAX_IP_LEN - 1] = '\0';
 		} else {
 			/* with port */
 			offset = colon - value;
+			if (offset >= MAX_IP_LEN) {
+				return -1;
+			}
 			colon++;
 			memcpy(ip, value, offset);
 			ip[offset] = 0;

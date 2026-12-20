@@ -60,14 +60,17 @@ int _get_domain(char *value, char *domain, int max_domain_size, char **ptr_after
 		goto errout;
 	}
 
-	size_t domain_len = max_domain_size;
+	int domain_len = max_domain_size;
 	if (strncmp(begin, "domain-set:", sizeof("domain-set:") - 1) == 0 ||
 		strncmp(begin, "geosite-set:", sizeof("geosite-set:") - 1) == 0) {
 		memcpy(domain, begin, len);
 		domain_len = len;
 	} else {
-		domain_len = utf8_to_punycode(begin, len, domain, domain_len);
-		if (domain_len <= 0) {
+		/* utf8_to_punycode returns int and -1 on error; receiving it in
+		 * size_t turned -1 into SIZE_MAX and domain[domain_len] a wild
+		 * write. Keep room for the NUL terminator too. */
+		domain_len = utf8_to_punycode(begin, len, domain, max_domain_size - 1);
+		if (domain_len <= 0 || domain_len >= max_domain_size) {
 			tlog(TLOG_ERROR, "domain name %s invalid", value);
 			goto errout;
 		}

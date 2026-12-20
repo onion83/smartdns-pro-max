@@ -209,6 +209,11 @@ static int _smartdns_load_from_resolv_file(const char *resolv_file)
 			port = DEFAULT_DNS_PORT;
 		}
 
+		if (dns_conf.server_num >= DNS_MAX_SERVERS) {
+			tlog(TLOG_WARN, "too many nameservers in resolv file, ignore rest.");
+			break;
+		}
+
 		safe_strncpy(dns_conf.servers[dns_conf.server_num].server, ns_ip, DNS_MAX_IPLEN);
 		dns_conf.servers[dns_conf.server_num].port = port;
 		dns_conf.servers[dns_conf.server_num].type = DNS_SERVER_UDP;

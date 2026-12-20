@@ -182,12 +182,13 @@ int _dns_server_process_ip_alias(struct dns_request *request, struct dns_iplist_
 		return 0;
 	}
 
-	for (int i = 0; i < alias->ipaddr_num && i < max_paddr_num; i++) {
+	for (int i = 0; i < alias->ipaddr_num && addr_num < max_paddr_num; i++) {
 		if (alias->ipaddr[i].addr_len != addr_len) {
 			continue;
 		}
-		paddrs[i] = alias->ipaddr[i].addr;
-		addr_num++;
+		/* Compact into paddrs[addr_num]: using the source index i leaves
+		 * uninitialized holes when address families are mixed. */
+		paddrs[addr_num++] = alias->ipaddr[i].addr;
 	}
 
 	*paddr_num = addr_num;

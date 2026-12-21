@@ -2003,7 +2003,6 @@ impl API {
             return API::response_error(StatusCode::BAD_REQUEST, "Missing field: content");
         }
         let content = content.unwrap().to_string();
-        let allow_empty = v["allow_empty"].as_bool().unwrap_or(false);
 
         let ret = API::call_blocking(this, move || {
             // Resolve tag -> file path via get_geosite_list
@@ -2019,7 +2018,7 @@ impl API {
                 file.path.clone()
             };
 
-            let result = file_ops::write_geosite_file(&tag, &file_to_write, &content, allow_empty);
+            let result = file_ops::write_geosite_file(&tag, &file_to_write, &content, true);
             if let Err(e) = result {
                 return Err(e.to_string());
             }
@@ -2037,10 +2036,18 @@ impl API {
 
         let ret = ret.unwrap();
         if let Err(e) = ret {
-            return API::response_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                e.to_string().as_str(),
-            );
+            let msg = e.to_string();
+            let status = if msg.starts_with("[geosite-save:invalid_content]")
+                || msg.starts_with("[geosite-save:empty_replacement]")
+                || msg.starts_with("[geosite-save:path]")
+                || msg.starts_with("[geosite-save:size]")
+                || msg.starts_with("[geosite-save:not_found]")
+            {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            return API::response_error(status, msg.as_str());
         }
 
         API::response_build(StatusCode::OK, "{}".to_string())

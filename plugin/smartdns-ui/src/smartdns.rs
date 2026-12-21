@@ -330,9 +330,20 @@ pub fn smartdns_conf_get_conf_fullpath(path: &str) -> String {
     }
 }
 
-/// Resolve a geosite dat file path using the same logic as the C config parser.
-/// Handles absolute paths, relative paths (./, ../), and bare filenames
-/// by resolving them against the geosite-updater data-dir.
+/// Copy and clear the most recent detailed C-side Geosite error.
+pub fn geosite_take_last_error() -> String {
+    let mut buf = [0u8; 256];
+    unsafe {
+        smartdns_c::geosite_last_error(buf.as_mut_ptr() as *mut c_char, buf.len());
+    }
+    CStr::from_bytes_until_nul(&buf)
+        .ok()
+        .and_then(|s| s.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
 /// Trigger synchronous download of all URL-based geosite-dat files.
 /// Blocks until all downloads complete and rules are reloaded.
 /// Returns Ok(()) on success, Err(message) on failure.
@@ -342,7 +353,11 @@ pub fn geosite_download_url_files_sync() -> Result<(), String> {
         if ret == 0 {
             Ok(())
         } else {
-            Err("geosite download failed".to_string())
+            let detail = geosite_take_last_error();
+            Err(format!(
+                "[geosite-download] {}",
+                if detail.is_empty() { "download failed" } else { detail.as_str() }
+            ))
         }
     }
 }
@@ -356,7 +371,11 @@ pub fn geosite_download_url_files_sync_force() -> Result<(), String> {
         if ret == 0 {
             Ok(())
         } else {
-            Err("geosite force download failed".to_string())
+            let detail = geosite_take_last_error();
+            Err(format!(
+                "[geosite-download] {}",
+                if detail.is_empty() { "force download failed" } else { detail.as_str() }
+            ))
         }
     }
 }
@@ -371,7 +390,15 @@ pub fn geosite_download_single_url_file_sync(name: &str, force: bool) -> Result<
         if ret == 0 {
             Ok(())
         } else {
-            Err(format!("geosite download failed for '{}'", name))
+            let detail = geosite_take_last_error();
+            Err(format!(
+                "[geosite-download] {}",
+                if detail.is_empty() {
+                    format!("download failed for '{}'", name)
+                } else {
+                    detail
+                }
+            ))
         }
     }
 }
@@ -409,6 +436,9 @@ pub fn geosite_dat_list_to_json() -> Result<String, String> {
     }
 }
 
+/// Resolve a geosite dat file path using the same logic as the C config parser.
+/// Handles absolute paths, relative paths (./, ../), and bare filenames
+/// by resolving them against the geosite-updater data-dir.
 pub fn geosite_resolve_dat_path(path: &str) -> String {
     let path = CString::new(path).expect("Failed to convert to CString");
     unsafe {

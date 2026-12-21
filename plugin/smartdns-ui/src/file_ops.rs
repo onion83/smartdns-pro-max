@@ -452,19 +452,19 @@ fn checked_geosite_path(path: &str) -> Result<PathBuf, Box<dyn Error>> {
     let mut current = PathBuf::new();
     for component in path.components() {
         if component == std::path::Component::ParentDir {
-            return Err("Parent traversal is not allowed".into());
+            return Err(format!("Parent traversal is not allowed at '{}'", current.display()).into());
         }
         current.push(component);
         match fs::symlink_metadata(&current) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                return Err("Geosite symlinks are not editable".into())
+                return Err(format!("Geosite symlinks are not editable: '{}'", current.display()).into())
             }
             Ok(_) => (),
             Err(e) => return Err(e.into()),
         }
     }
     if !fs::symlink_metadata(&path)?.is_file() {
-        return Err("Geosite path must be a regular file".into());
+        return Err(format!("Geosite path must be a regular file: '{}'", path.display()).into());
     }
     Ok(path)
 }
@@ -479,20 +479,58 @@ pub fn write_geosite_file(
     use std::ffi::CString;
     use std::io::Write;
     if content.len() > 64 * 1024 * 1024 {
-        return Err("Geosite content exceeds 64 MiB".into());
+        let message = format!(
+            "[geosite-save:size] content is {} bytes, exceeds 64 MiB limit (tag='{}'); previous file and rules retained",
+            content.len(),
+            tag
+        );
+        dns_log!(LogLevel::WARN, "{}", message);
+        return Err(message.into());
     }
-    let path = checked_geosite_path(path)?;
-    let parent = path.parent().ok_or("Missing Geosite parent")?;
-    let mut candidate = tempfile::NamedTempFile::new_in(parent)?;
-    candidate.write_all(content.as_bytes())?;
-    candidate.as_file().sync_all()?;
-    let tag = CString::new(tag)?;
+    let path = checked_geosite_path(path).map_err(|e| {
+        let message = format!(
+            "[geosite-save:path] {} (tag='{}', path='{}'); previous file and rules retained",
+            e,
+            tag,
+            path
+        );
+        dns_log!(LogLevel::WARN, "{}", message);
+        message
+    })?;
+    let save_err = |stage: &str, detail: &dyn std::fmt::Display| -> String {
+        let message = format!(
+            "[geosite-save:{}] {} (tag='{}', file='{}'); previous file and rules retained",
+            stage,
+            detail,
+            tag,
+            path.display()
+        );
+        dns_log!(LogLevel::WARN, "{}", message);
+        message
+    };
+    let parent = path
+        .parent()
+        .ok_or_else(|| save_err("path", &"cannot determine Geosite parent directory"))?;
+    let mut candidate = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
+        save_err(
+            "path",
+            &format!(
+                "cannot create candidate file in '{}': {}. Directory must be writable and executable by the smartdns user, and not group/world writable (use 0755 or 0700)",
+                parent.display(),
+                e
+            ),
+        )
+    })?;
+    candidate.write_all(content.as_bytes()).map_err(|e| save_err("staging", &e))?;
+    candidate.as_file().sync_all().map_err(|e| save_err("staging", &e))?;
+    let tag = CString::new(tag).map_err(|e| save_err("staging", &e))?;
     let staged = CString::new(
         candidate
             .path()
             .to_str()
-            .ok_or("Invalid Geosite path encoding")?,
-    )?;
+            .ok_or_else(|| save_err("staging", &"invalid Geosite path encoding"))?,
+    )
+    .map_err(|e| save_err("staging", &e))?;
     let result = unsafe {
         crate::smartdns::smartdns_c::geosite_replace_file(
             tag.as_ptr(),
@@ -501,7 +539,35 @@ pub fn write_geosite_file(
         )
     };
     if result != 0 {
-        return Err("Geosite candidate rejected or publication failed; previous file and rules retained (empty lists require allow_empty=true)".into());
+        let mut err_buf = [0u8; 256];
+        unsafe {
+            crate::smartdns::smartdns_c::geosite_last_error(
+                err_buf.as_mut_ptr() as *mut std::ffi::c_char,
+                err_buf.len(),
+            );
+        }
+        let raw = std::ffi::CStr::from_bytes_until_nul(&err_buf)
+            .ok()
+            .and_then(|s| s.to_str().ok())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("candidate rejected or publication failed");
+        let (stage, detail) = match raw.split_once(": ") {
+            Some((stage, detail))
+                if stage.len() <= 24 && stage.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            {
+                (stage, detail)
+            }
+            _ => ("commit", raw),
+        };
+        let message = format!(
+            "[geosite-save:{}] {}; tag='{}', file='{}'; previous file and rules retained",
+            stage,
+            detail,
+            tag.to_string_lossy(),
+            path.display()
+        );
+        dns_log!(LogLevel::WARN, "{}", message);
+        return Err(message.into());
     }
     Ok(())
 }

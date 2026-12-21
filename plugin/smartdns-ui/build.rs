@@ -110,6 +110,7 @@ fn link_smartdns_lib() {
         .allowlist_function("geosite_dat_mark_updated")
         .allowlist_function("geosite_validate_file")
         .allowlist_function("geosite_replace_file")
+        .allowlist_function("geosite_last_error")
         .allowlist_function("geosite_dat_list_to_json")
         .allowlist_type("geosite_updater_config")
         .generate()

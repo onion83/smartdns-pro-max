@@ -167,9 +167,14 @@ int geosite_download_single_url_file_sync(const char *name, int force);
 
 int geosite_validate_file(const char *path, int allow_empty);
 int geosite_replace_file(const char *name, const char *candidate, int allow_empty);
+/* Copy and clear the most recent commit error. */
+void geosite_last_error(char *buf, size_t len);
 
 /* Reload geosite rules into ART tree (called on main thread after download completes) */
 int geosite_reload_rules(void);
+
+/* Whether domain-rules are being replayed for a geosite candidate reload */
+int geosite_is_replaying(void);
 
 /* Get the eventfd for async download notification */
 int geosite_get_download_event_fd(void);

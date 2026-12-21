@@ -130,8 +130,8 @@ with tempfile.TemporaryDirectory(prefix='config-api-', dir=os.environ.get('SMART
                 assert request('/api/config/geosite/file?tag=local', 'PUT', {'content': invalid})[0] >= 400
                 assert geosite.read_text() == 'example.net\n'
                 assert dns_contains('example.net', '192.0.2.42')
-            assert request('/api/config/geosite/file?tag=local', 'PUT', {'content':''})[0] >= 400
-            assert geosite.read_text() == 'example.net\n'
+            assert request('/api/config/geosite/file?tag=local', 'PUT', {'content':''})[0] == 200
+            assert geosite.read_text() == ''
             protected = root / 'protected'
             protected.write_text('unchanged')
             geosite.unlink()
@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix='config-api-', dir=os.environ.get('SMART
             assert request('/api/config/geosite/file?tag=local', 'PUT', {'content':'example.net\nexample.org\n'})[0] == 200
             assert geosite.stat().st_mode & 0o777 == 0o640
             assert dns_contains('example.org', '192.0.2.42')
-            assert request('/api/config/geosite/file?tag=local', 'PUT', {'content':'', 'allow_empty':True})[0] == 200
+            assert request('/api/config/geosite/file?tag=local', 'PUT', {'content':''})[0] == 200
             assert geosite.read_text() == ''
             # Removed rules must not survive the empty-set commit (upstream is unreachable).
             try:
@@ -221,7 +221,7 @@ with tempfile.TemporaryDirectory(prefix='config-api-', dir=os.environ.get('SMART
                 assert log_path.exists()
             finally:
                 database_dir.chmod(original_mode)
-            print('PASS: strict Geosite candidates, explicit empty sets, symlink refusal, real DNS rules, private paired SQLite backups')
+            print('PASS: strict Geosite candidates, manual empty sets, symlink refusal, real DNS rules, private paired SQLite backups')
             geosite.write_text('auto.example\n')
             os.utime(geosite, (time.time()+3, time.time()+3))
             deadline = time.monotonic()+12

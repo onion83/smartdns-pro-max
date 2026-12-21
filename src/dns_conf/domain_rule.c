@@ -438,6 +438,12 @@ static int _check_name_unique_cb(void *data, const unsigned char *key, uint32_t 
 
 static int _check_domain_rule_name_unique(const char *name)
 {
+	/* Geosite replay re-applies already validated domain-rules against a
+	 * candidate tree cloned from live rules, where the names already exist. */
+	if (geosite_is_replaying()) {
+		return 0;
+	}
+
 	struct dns_conf_group *rg = _config_current_rule_group();
 	if (rg == NULL || name == NULL) {
 		return 0;

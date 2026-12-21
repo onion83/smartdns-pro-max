@@ -26,10 +26,42 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static const char *current_conf_file = NULL;
 static int current_conf_lineno = 0;
+
+/* Only enabled by smartdns -t; logical filenames remain unchanged so that
+ * nested includes, groups and relative resources use the normal parser. */
+static char check_overlay_file[PATH_MAX];
+static char check_overlay_content[PATH_MAX];
+static int check_overlay_used;
+
+int conf_set_check_overlay(const char *file, const char *content)
+{
+	struct stat file_stat;
+	struct stat content_stat;
+	check_overlay_file[0] = '\0';
+	check_overlay_content[0] = '\0';
+	check_overlay_used = 0;
+	if (file == NULL && content == NULL) {
+		return 0;
+	}
+	if (file == NULL || content == NULL ||
+		realpath(file, check_overlay_file) == NULL ||
+		realpath(content, check_overlay_content) == NULL ||
+		stat(check_overlay_file, &file_stat) != 0 || !S_ISREG(file_stat.st_mode) ||
+		stat(check_overlay_content, &content_stat) != 0 || !S_ISREG(content_stat.st_mode)) {
+		return -1;
+	}
+	return 0;
+}
+
+int conf_check_overlay_was_used(void)
+{
+	return check_overlay_used;
+}
 
 const char *conf_get_conf_file(void)
 {
@@ -529,7 +561,14 @@ static int load_conf_file(const char *file, const struct config_item *items, con
 		handler = load_conf_printf;
 	}
 
-	fp = fopen(file, "r");
+	const char *content_file = file;
+	char canonical[PATH_MAX];
+	if (check_overlay_file[0] != '\0' && realpath(file, canonical) != NULL &&
+		strcmp(canonical, check_overlay_file) == 0) {
+		content_file = check_overlay_content;
+		check_overlay_used = 1;
+	}
+	fp = fopen(content_file, "r");
 	if (fp == NULL) {
 		fprintf(stderr, "open config file '%s' failed, %s\n", file, strerror(errno));
 		return -1;

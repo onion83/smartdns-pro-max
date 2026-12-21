@@ -82,12 +82,7 @@ pub fn read_main_config() -> Result<ConfigFileContent, Box<dyn Error>> {
 /// Write content to the main smartdns.conf file
 pub fn write_main_config(content: &str) -> Result<(), Box<dyn Error>> {
     let path = get_conf_file_path()?;
-    fs::write(&path, content).map_err(|e| {
-        format!(
-            "Failed to write config file '{}': {}",
-            path, e
-        )
-    })?;
+    write_config_file(&path, content)?;
 
     dns_log!(
         LogLevel::INFO,
@@ -466,7 +461,7 @@ pub fn write_geosite_file(path: &str, content: &str) -> Result<(), Box<dyn Error
         }
     }
 
-    fs::write(&resolved_path, content).map_err(|e| {
+    crate::config_storage::atomic_write(Path::new(&resolved_path), content.as_bytes()).map_err(|e| {
         format!(
             "Failed to write geosite file '{}': {}",
             resolved_path, e
@@ -484,30 +479,7 @@ pub fn write_geosite_file(path: &str, content: &str) -> Result<(), Box<dyn Error
 /// Validate that a path is safe to access (no path traversal, within conf directory).
 /// Returns Ok(canonicalized absolute path) or Err with message.
 fn validate_config_path(path: &str, conf_dir: &Path) -> Result<std::path::PathBuf, Box<dyn Error>> {
-    let p = Path::new(path);
-
-    // Reject paths containing ..
-    if path.contains("..") {
-        return Err(format!("Path traversal not allowed: {}", path).into());
-    }
-
-    // Canonicalize the path (resolves symlinks and .)
-    let canonical = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        conf_dir.join(p)
-    };
-
-    let canonical = canonical
-        .canonicalize()
-        .map_err(|e| format!("Cannot access path '{}': {}", path, e))?;
-
-    // Ensure it's a regular file (not a directory, symlink to dir, etc.)
-    if !canonical.is_file() {
-        return Err(format!("Path '{}' is not a regular file", path).into());
-    }
-
-    Ok(canonical)
+    crate::config_storage::resolve_config_path(Path::new(path), conf_dir)
 }
 
 /// Get the directory containing the main config file.
@@ -546,13 +518,10 @@ pub fn write_config_file(path: &str, content: &str) -> Result<(), Box<dyn Error>
     let conf_dir = get_conf_dir()?;
     let resolved = validate_config_path(path, &conf_dir)?;
 
-    fs::write(&resolved, content).map_err(|e| {
-        format!(
-            "Failed to write config file '{}': {}",
-            resolved.display(),
-            e
-        )
-    })?;
+    let main = get_conf_file_path()?;
+    crate::config_storage::save_config(
+        Path::new("/proc/self/exe"), Path::new(&main), &resolved, content,
+    )?;
 
     dns_log!(
         LogLevel::INFO,
@@ -562,78 +531,19 @@ pub fn write_config_file(path: &str, content: &str) -> Result<(), Box<dyn Error>
     Ok(())
 }
 
-use std::process::Command;
-
-/// Result of a config file validation check
+/// Result of validating the currently saved configuration.
 #[derive(Debug, Clone, Serialize)]
 pub struct ConfigValidateResult {
     pub valid: bool,
     pub message: String,
 }
 
-/// Validate a config file by running `smartdns -t -c <path>` as a subprocess.
-/// Returns Ok(result) with validation outcome, or Err if the subprocess itself failed to launch.
 pub fn validate_config_file(path: &str) -> Result<ConfigValidateResult, Box<dyn Error>> {
-    let output = Command::new("/usr/sbin/smartdns")
-        .args(["-t", "-c", path])
-        .output()
-        .map_err(|e| {
-            let msg = format!("Failed to run smartdns -t: {}", e);
-            dns_log!(LogLevel::ERROR, "[config] {}", msg);
-            msg
-        })?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    // Patterns in tlog output that indicate config problems but don't cause non-zero exit.
-    const WARN_PATTERNS: &[&str] = &["unsupported config", "process config failed"];
-
-    if output.status.success() {
-        // Even with exit code 0, tlog may have emitted warnings (e.g. "unsupported config at ...").
-        // Scan the combined output for known warning patterns.
-        let combined = format!("{}\n{}", stdout, stderr);
-        let warnings: Vec<&str> = WARN_PATTERNS.iter().filter(|p| combined.contains(**p)).copied().collect();
-
-        if !warnings.is_empty() {
-            let message = stdout.trim().to_string();
-            dns_log!(
-                LogLevel::WARN,
-                "[config] config validation passed with warnings for '{}': {}",
-                path,
-                message
-            );
-            Ok(ConfigValidateResult {
-                valid: false,
-                message,
-            })
-        } else {
-            dns_log!(LogLevel::INFO, "[config] config validation passed for '{}'", path);
-            Ok(ConfigValidateResult {
-                valid: true,
-                message: stdout.trim().to_string(),
-            })
-        }
-    } else {
-        // stderr contains the final "load config failed" summary,
-        // stdout contains detailed per-line errors from tlog (e.g. "process config failed at ...").
-        // Merge both for a complete error report.
-        let mut parts = Vec::new();
-        let stdout_trimmed = stdout.trim();
-        let stderr_trimmed = stderr.trim();
-        if !stdout_trimmed.is_empty() {
-            parts.push(stdout_trimmed.to_string());
-        }
-        if !stderr_trimmed.is_empty() && stderr_trimmed != stdout_trimmed {
-            parts.push(stderr_trimmed.to_string());
-        }
-        let message = parts.join("\n");
-        dns_log!(LogLevel::WARN, "[config] config validation failed for '{}': {}", path, message);
-        Ok(ConfigValidateResult {
-            valid: false,
-            message,
-        })
-    }
+    let result = crate::config_storage::validate(Path::new("/proc/self/exe"), Path::new(path), None);
+    Ok(match result {
+        Ok(()) => ConfigValidateResult { valid: true, message: "Configuration is valid".into() },
+        Err(error) => ConfigValidateResult { valid: false, message: error.to_string() },
+    })
 }
 
 #[cfg(test)]

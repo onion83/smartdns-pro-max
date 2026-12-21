@@ -7,6 +7,7 @@ edition = "2021"
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+tempfile = "3.27.0"
 ctor = "0.4.3"
 bytes = "1.11.1"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
@@ -44,7 +45,6 @@ default = ["https"]
 reqwest = {version = "0.12.28", features = ["blocking"]}
 tungstenite = "0.23.0"
 tokio-tungstenite = "0.23.1"
-tempfile = "3.27.0"
 
 [build-dependencies]
 bindgen = "0.72.1"

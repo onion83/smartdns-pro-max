@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+pub mod config_storage;
 pub mod data_server;
 pub mod data_stats;
 pub mod data_upstream_server;

@@ -1906,6 +1906,8 @@ int smartdns_main(int argc, char *argv[])
 	int is_pid_file_set = 0;
 	int signal_ignore = 0;
 	int config_check_only = 0;
+	const char *check_file = NULL;
+	const char *check_content = NULL;
 	int restart_when_crash = getpid() == 1 ? 1 : 0;
 	sigset_t empty_sigblock;
 	struct stat sb;
@@ -1916,6 +1918,8 @@ int smartdns_main(int argc, char *argv[])
 										   {"clear-cache", no_argument, NULL, 259},
 										   {"query-all-servers", no_argument, NULL, 260},
 										   {"check-record-type", required_argument, NULL, 261},
+										   {"internal-check-config-file", required_argument, NULL, 262},
+										   {"internal-check-config-content", required_argument, NULL, 263},
 										   {"help", no_argument, NULL, 'h'},
 										   {NULL, 0, NULL, 0}};
 
@@ -1998,6 +2002,12 @@ int smartdns_main(int argc, char *argv[])
 		case 260:
 			check_domain_rule_query_all_servers = 1;
 			break;
+		case 262:
+			check_file = optarg;
+			break;
+		case 263:
+			check_content = optarg;
+			break;
 		case 261:
 			check_domain_record_type = optarg;
 			break;
@@ -2005,6 +2015,17 @@ int smartdns_main(int argc, char *argv[])
 			fprintf(stderr, "unknown option, please run %s -h for help.\n", argv[0]);
 			return 1;
 		}
+	}
+
+	if ((check_file != NULL || check_content != NULL) &&
+		getenv("SMARTDNS_INTERNAL_CONFIG_CHECK") == NULL) {
+		fprintf(stderr, "internal configuration check option\n");
+		return 1;
+	}
+	if (((check_file != NULL || check_content != NULL) && !config_check_only) ||
+		conf_set_check_overlay(check_file, check_content) != 0) {
+		fprintf(stderr, "candidate checks require -t and both --internal-check-config-file and --internal-check-config-content.\n");
+		return 1;
 	}
 
 	if (getenv("SMARTDNS_RESTART_ON_CRASH") != NULL) {
@@ -2043,6 +2064,11 @@ int smartdns_main(int argc, char *argv[])
 
 	/* Config check mode - test config and exit */
 	if (config_check_only) {
+		if (check_file != NULL && !conf_check_overlay_was_used()) {
+			fprintf(stderr, "candidate file is not included by the main configuration.\n");
+			dns_server_load_exit();
+			return 1;
+		}
 		fprintf(stdout, "configuration test is successful.\n");
 		dns_server_load_exit();
 		return 0;

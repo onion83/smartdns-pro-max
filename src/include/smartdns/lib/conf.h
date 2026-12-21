@@ -221,6 +221,10 @@ int conf_parse_key_values(char *line, int *key_num, char **keys, char **values);
 
 int load_conf(const char *file, const struct config_item items[], conf_error_handler handler);
 
+/* Candidate content substitution for configuration checks only. */
+int conf_set_check_overlay(const char *file, const char *content);
+int conf_check_overlay_was_used(void);
+
 void load_exit(void);
 
 void conf_getopt_reset(void);

@@ -778,8 +778,23 @@ impl DB {
     }
 
     fn restore_system_copy(&self, live: &str, copy: &str) -> Result<(), Box<dyn Error>> {
+        let metadata = fs::symlink_metadata(copy)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err("System backup must be a regular file".into());
+        }
+        let mut source = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(copy)?;
+        let parent = Path::new(live)
+            .parent()
+            .ok_or("Invalid database directory")?;
+        let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::copy(&mut source, pending.as_file_mut())?;
+        pending.as_file().sync_all()?;
         {
-            let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let conn =
+                Connection::open_with_flags(pending.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let status: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
             if status != "ok" {
                 return Err(format!("the copy is damaged: {status}").into());
@@ -795,10 +810,58 @@ impl DB {
             conn.query_row("SELECT COUNT(*) FROM config", [], |_| Ok(()))?;
         }
 
-        fs::set_permissions(copy, fs::Permissions::from_mode(0o600))?;
-        remove_sidecars(live)?;
-        fs::rename(copy, live)?;
-        sync_dir(live);
+        // Preserve the live database and WAL until staging and validation finish.
+        let sidecars = tempfile::Builder::new()
+            .prefix(".restore-sidecars-")
+            .tempdir_in(parent)?;
+        let mut moved = Vec::new();
+        let publish = (|| -> Result<(), Box<dyn Error>> {
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let original = format!("{live}{suffix}");
+                match fs::symlink_metadata(&original) {
+                    Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                        let saved = sidecars.path().join(&suffix[1..]);
+                        fs::rename(&original, &saved)?;
+                        moved.push((original, saved));
+                    }
+                    Ok(_) => return Err("Database sidecar must be a regular file".into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            pending.persist(live).map_err(|e| e.error)?;
+            Ok(())
+        })();
+        if let Err(error) = publish {
+            for (original, saved) in moved.iter().rev() {
+                fs::rename(saved, original).map_err(|e| {
+                    format!(
+                        "Restore failed ({error}); restoring sidecar {original} also failed: {e}"
+                    )
+                })?;
+            }
+            return Err(error);
+        }
+        if let Err(e) = fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+            dns_log!(
+                LogLevel::WARN,
+                "Database restored, directory sync failed: {}",
+                e
+            );
+        }
+        // Never unlink a different file that replaced the import during validation.
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(now) = fs::symlink_metadata(copy) {
+            if now.dev() == metadata.dev() && now.ino() == metadata.ino() {
+                if let Err(e) = fs::remove_file(copy) {
+                    dns_log!(
+                        LogLevel::WARN,
+                        "Database restored, import cleanup failed: {}",
+                        e
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2527,82 +2590,34 @@ impl DB {
             Err(e) => return Err(Box::new(e)),
         }
 
-        // Write to a hidden temporary file in the same directory and rename it
-        // into place atomically, so failed backups never appear as valid backups.
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let mut temp_path = parent.join(format!(
-            ".{}.tmp-{}-{}",
-            file_name,
-            std::process::id(),
-            nonce
-        ));
-        let mut temp_suffix = 1;
-        loop {
-            match fs::symlink_metadata(&temp_path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-                Ok(_) => {
-                    if temp_suffix > 1000 {
-                        return Err("Failed to allocate temporary backup file".into());
-                    }
-                    temp_path = parent.join(format!(
-                        ".{}.tmp-{}-{}-{}",
-                        file_name,
-                        std::process::id(),
-                        nonce,
-                        temp_suffix
-                    ));
-                    temp_suffix += 1;
-                }
-                Err(e) => return Err(Box::new(e)),
-            }
-        }
-
-        let temp_path_str = match temp_path.to_str() {
-            Some(path) => path,
-            None => return Err("Invalid temporary backup path".into()),
-        };
-
-        dns_log!(LogLevel::INFO, "backup db to {}", backup_path.to_string_lossy());
-        // VACUUM INTO writes a consistent, compacted snapshot even while the
-        // database runs in WAL mode with active readers. The schema is fixed to
-        // "main" or "settings" by the caller.
+        let staging = tempfile::Builder::new()
+            .prefix(".db-backup-")
+            .tempdir_in(parent)?;
+        let temp_path = staging.path().join("snapshot.db");
         let sql = format!("VACUUM {schema} INTO ?1");
-        if let Err(e) = conn.execute(&sql, [temp_path_str]) {
-            if let Ok(metadata) = fs::symlink_metadata(&temp_path) {
-                if metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
-                    let _ = fs::remove_file(&temp_path);
-                }
-            }
-            return Err(Box::new(e));
+        conn.execute(
+            &sql,
+            [temp_path.to_str().ok_or("Invalid temporary backup path")?],
+        )?;
+        fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600))?;
+        let snapshot = Connection::open_with_flags(&temp_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let status: String = snapshot.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if status != "ok" {
+            return Err(format!("Backup integrity check failed: {status}").into());
         }
-
-        let temp_metadata = match fs::symlink_metadata(&temp_path) {
-            Ok(metadata) => metadata,
-            Err(e) => return Err(Box::new(e)),
-        };
-        if temp_metadata.file_type().is_symlink() || !temp_metadata.file_type().is_file() {
-            let _ = fs::remove_file(&temp_path);
-            return Err("Backup output is not a regular file".into());
-        }
-
-        if fs::symlink_metadata(backup_path).is_ok() {
-            let _ = fs::remove_file(&temp_path);
-            return Err("backup file already exists".into());
-        }
-
-        if let Err(e) = fs::rename(&temp_path, backup_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(Box::new(e));
-        }
-
-        let metadata = fs::symlink_metadata(backup_path)?;
-        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-            return Err("Backup output is not a regular file".into());
-        }
-        Ok(metadata.len())
+        drop(snapshot);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(&temp_path)?;
+        file.sync_all()?;
+        let size = file.metadata()?.len();
+        // hard_link is exclusive: even a concurrent file/symlink cannot be overwritten.
+        fs::hard_link(&temp_path, backup_path)?;
+        fs::File::open(parent)?
+            .sync_all()
+            .map_err(|e| format!("Backup published, directory sync failed: {e}"))?;
+        Ok(size)
     }
 
     pub fn compact_database(&self) -> Result<(), Box<dyn Error>> {

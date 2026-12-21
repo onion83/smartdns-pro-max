@@ -487,72 +487,107 @@ impl DataServer {
     }
 
     pub fn backup_database(&self) -> Result<DatabaseBackupResult, Box<dyn Error>> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let dir = self.get_database_directory(true)?;
+        // Backup publication assumes other users cannot replace directory entries.
+        if fs::metadata(&dir)?.permissions().mode() & 0o022 != 0 {
+            return Err("Database directory must not be writable by group or others".into());
+        }
         let base = Local::now().format("backup-%Y%m%d%H%M").to_string();
-        let mut suffix = 0;
-        let (log_name, settings_name) = loop {
-            let (log_name, settings_name) = if suffix == 0 {
-                (format!("{base}-log.db"), format!("{base}-settings.db"))
-            } else {
-                (
-                    format!("{base}-log_{suffix}.db"),
-                    format!("{base}-settings_{suffix}.db"),
-                )
-            };
-            let mut taken = false;
-            for name in [&log_name, &settings_name] {
-                match fs::symlink_metadata(dir.join(name)) {
-                    Ok(_) => taken = true,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(Box::new(e)),
+        let (log_name, settings_name, pending, mut reservation) = {
+            let mut allocated = None;
+            for suffix in 0..=10000 {
+                let extra = if suffix == 0 {
+                    String::new()
+                } else {
+                    format!("_{suffix}")
+                };
+                let log = format!("{base}-log{extra}.db");
+                let settings = format!("{base}-settings{extra}.db");
+                let pending = dir.join(format!(".{log}.pending"));
+                if fs::symlink_metadata(dir.join(&log)).is_ok()
+                    || fs::symlink_metadata(dir.join(&settings)).is_ok()
+                    || fs::symlink_metadata(dir.join(format!(".{log}.complete"))).is_ok()
+                {
+                    continue;
+                }
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(nix::libc::O_NOFOLLOW)
+                    .open(&pending)
+                {
+                    Ok(file) => {
+                        allocated = Some((log, settings, pending, file));
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e.into()),
                 }
             }
-            if !taken {
-                break (log_name, settings_name);
-            }
-            suffix += 1;
-            if suffix > 10000 {
-                return Err("Too many backup files for the current minute".into());
-            }
+            allocated.ok_or("Too many backup files for the current minute")?
         };
-
-        for name in [&log_name, &settings_name] {
-            if !is_database_backup_file_name(name) {
-                return Err("Invalid backup file name".into());
-            }
-        }
-
         let log_path = dir.join(&log_name);
         let settings_path = dir.join(&settings_name);
-        for path in [&log_path, &settings_path] {
-            if path.parent() != Some(dir.as_path()) {
-                return Err("Invalid backup path".into());
+        let mut log_published = false;
+        let mut settings_published = false;
+        let result = (|| -> Result<DatabaseBackupResult, Box<dyn Error>> {
+            reservation.write_all(b"Backup incomplete; do not list or restore these files.\n")?;
+            reservation.sync_all()?;
+            fs::File::open(&dir)?.sync_all()?;
+            let staging = tempfile::Builder::new()
+                .prefix(".backup-pair-")
+                .tempdir_in(&dir)?;
+            let log_staged = staging.path().join(&log_name);
+            let settings_staged = staging.path().join(&settings_name);
+            let log_size = self
+                .db
+                .backup_database(log_staged.to_str().ok_or("Invalid backup path")?, "main")?;
+            let settings_size = self.db.backup_database(
+                settings_staged.to_str().ok_or("Invalid backup path")?,
+                "settings",
+            )?;
+            fs::hard_link(&log_staged, &log_path)?;
+            log_published = true;
+            fs::hard_link(&settings_staged, &settings_path)?;
+            settings_published = true;
+            let mut manifest = tempfile::NamedTempFile::new_in(&dir)?;
+            manifest.write_all(
+                serde_json::to_string(&serde_json::json!({
+                    "version": 1, "log": log_name, "settings": settings_name,
+                    "log_size": log_size, "settings_size": settings_size
+                }))?
+                .as_bytes(),
+            )?;
+            manifest.as_file().sync_all()?;
+            manifest
+                .persist_noclobber(dir.join(format!(".{log_name}.complete")))
+                .map_err(|e| e.error)?;
+            fs::File::open(&dir)?.sync_all()?;
+            Ok(DatabaseBackupResult {
+                file_path: log_path.to_string_lossy().into_owned(),
+                file_size: log_size,
+                log_path: log_path.to_string_lossy().into_owned(),
+                log_size,
+                settings_path: settings_path.to_string_lossy().into_owned(),
+                settings_size,
+            })
+        })();
+        if result.is_err() {
+            // Remove only files this operation actually published.
+            if log_published {
+                let _ = fs::remove_file(&log_path);
+            }
+            if settings_published {
+                let _ = fs::remove_file(&settings_path);
             }
         }
-        let log_path_str = log_path
-            .to_str()
-            .ok_or("Backup path is not valid UTF-8")?;
-        let settings_path_str = settings_path
-            .to_str()
-            .ok_or("Backup path is not valid UTF-8")?;
-
-        let log_size = self.db.backup_database(log_path_str, "main")?;
-        let settings_size = match self.db.backup_database(settings_path_str, "settings") {
-            Ok(size) => size,
-            Err(e) => {
-                let _ = fs::remove_file(&log_path);
-                return Err(e);
-            }
-        };
-
-        Ok(DatabaseBackupResult {
-            file_path: log_path_str.to_string(),
-            file_size: log_size,
-            log_path: log_path_str.to_string(),
-            log_size,
-            settings_path: settings_path_str.to_string(),
-            settings_size,
-        })
+        // On crash this marker remains and keeps incomplete pairs out of the list.
+        fs::remove_file(&pending)?;
+        fs::File::open(&dir)?.sync_all()?;
+        result
     }
 
     pub fn list_database_backups(&self) -> Result<Vec<DatabaseBackupFile>, Box<dyn Error>> {
@@ -565,6 +600,10 @@ impl DataServer {
                 Err(_) => continue,
             };
             if !is_database_backup_file_name(&file_name) {
+                continue;
+            }
+            let log_name = file_name.replacen("-settings", "-log", 1);
+            if fs::symlink_metadata(dir.join(format!(".{log_name}.pending"))).is_ok() {
                 continue;
             }
 

@@ -1986,8 +1986,11 @@ impl API {
 
         let tag: String = tag.unwrap();
 
-        let whole_body =
-            String::from_utf8(req.into_body().collect().await?.to_bytes().into())?;
+        let bytes = match http_body_util::Limited::new(req.into_body(), 64 * 1024 * 1024 + 65536).collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(_) => return API::response_error(StatusCode::PAYLOAD_TOO_LARGE, "Geosite body exceeds size limit"),
+        };
+        let whole_body = String::from_utf8(bytes.into())?;
         let v: serde_json::Value = match serde_json::from_str(&whole_body) {
             Ok(v) => v,
             Err(e) => {
@@ -2000,6 +2003,7 @@ impl API {
             return API::response_error(StatusCode::BAD_REQUEST, "Missing field: content");
         }
         let content = content.unwrap().to_string();
+        let allow_empty = v["allow_empty"].as_bool().unwrap_or(false);
 
         let ret = API::call_blocking(this, move || {
             // Resolve tag -> file path via get_geosite_list
@@ -2015,17 +2019,11 @@ impl API {
                 file.path.clone()
             };
 
-            let result = file_ops::write_geosite_file(&file_to_write, &content);
+            let result = file_ops::write_geosite_file(&tag, &file_to_write, &content, allow_empty);
             if let Err(e) = result {
                 return Err(e.to_string());
             }
 
-            // Reload domain rules immediately so the saved content takes
-            // effect without waiting for the periodic check.
-            if let Err(e) = smartdns::geosite_dat_mark_updated(&tag) {
-                dns_log!(crate::smartdns::LogLevel::WARN,
-                    "[geosite] Failed to reload rules after saving '{}': {}", tag, e);
-            }
             Ok(())
         })
         .await;

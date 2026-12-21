@@ -674,3 +674,91 @@ fn test_unusable_system_backup_is_set_aside() {
             .unwrap();
     });
 }
+
+#[test]
+fn backup_is_private_consistent_and_never_overwrites_an_existing_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(
+        &dir.path().join("smartdns.db"),
+        &dir.path().join("smartdns-log.db"),
+    );
+    db.set_config("backup-test", "preserved").unwrap();
+    let backup = dir.path().join("backup-202612210001-settings.db");
+    assert!(
+        db.backup_database(backup.to_str().unwrap(), "settings")
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let snapshot = std::fs::read(&backup).unwrap();
+    assert!(db
+        .backup_database(backup.to_str().unwrap(), "settings")
+        .is_err());
+    assert_eq!(std::fs::read(&backup).unwrap(), snapshot);
+    let copy = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        copy.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    db.close();
+}
+
+#[test]
+fn concurrent_backups_publish_exactly_one_complete_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(
+        &dir.path().join("smartdns.db"),
+        &dir.path().join("smartdns-log.db"),
+    );
+    let path = dir.path().join("backup-202612210002-log.db");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| db.backup_database(path.to_str().unwrap(), "main").is_ok());
+        let second = scope.spawn(|| db.backup_database(path.to_str().unwrap(), "main").is_ok());
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    });
+    assert!(Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).is_ok());
+    db.close();
+}
+
+#[test]
+fn backup_refuses_symlinks_without_touching_their_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(
+        &dir.path().join("smartdns.db"),
+        &dir.path().join("smartdns-log.db"),
+    );
+    let target = dir.path().join("protected");
+    std::fs::write(&target, "unchanged").unwrap();
+    let backup = dir.path().join("backup-202612210003-log.db");
+    std::os::unix::fs::symlink(&target, &backup).unwrap();
+    assert!(db
+        .backup_database(backup.to_str().unwrap(), "main")
+        .is_err());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "unchanged");
+    assert!(backup.is_symlink());
+    db.close();
+}
+
+#[test]
+fn system_restore_refuses_symlink_and_preserves_current_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("smartdns.db");
+    let log = dir.path().join("smartdns-log.db");
+    let db = open_db(&settings, &log);
+    db.set_config(PASSWORD, "current").unwrap();
+    db.close();
+    let source = backup_of(dir.path(), "must-not-restore");
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::os::unix::fs::symlink(&source, dir.path().join("smartdns.db.system-backup")).unwrap();
+    let db = open_db(&settings, &log);
+    assert_eq!(db.get_config(PASSWORD).unwrap().as_deref(), Some("current"));
+    assert_eq!(
+        std::fs::metadata(&source).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    db.close();
+}

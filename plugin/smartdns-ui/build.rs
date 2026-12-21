@@ -108,6 +108,8 @@ fn link_smartdns_lib() {
         .allowlist_function("geosite_download_url_files_sync_force")
         .allowlist_function("geosite_download_single_url_file_sync")
         .allowlist_function("geosite_dat_mark_updated")
+        .allowlist_function("geosite_validate_file")
+        .allowlist_function("geosite_replace_file")
         .allowlist_function("geosite_dat_list_to_json")
         .allowlist_type("geosite_updater_config")
         .generate()

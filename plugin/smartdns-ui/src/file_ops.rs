@@ -430,49 +430,79 @@ pub fn read_geosite_file(path: &str) -> Result<String, Box<dyn Error>> {
         geosite_resolve_dat_path(path)
     };
 
+    let resolved_path = checked_geosite_path(&resolved_path)?;
     let content = fs::read_to_string(&resolved_path).map_err(|e| {
         format!(
             "Failed to read geosite file '{}': {}",
-            resolved_path, e
+            resolved_path.display(),
+            e
         )
     })?;
 
     Ok(content)
 }
 
-/// Write content to a geosite file.
-pub fn write_geosite_file(path: &str, content: &str) -> Result<(), Box<dyn Error>> {
-    let resolved_path = if path.starts_with('/') {
-        path.to_string()
+/// A configured path is an authorization, not permission to follow symlinks.
+fn checked_geosite_path(path: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let path = if path.starts_with('/') {
+        PathBuf::from(path)
     } else {
-        geosite_resolve_dat_path(path)
+        PathBuf::from(geosite_resolve_dat_path(path))
     };
-
-    // Ensure the parent directory exists
-    if let Some(parent) = Path::new(&resolved_path).parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Failed to create directory '{}': {}",
-                    parent.display(),
-                    e
-                )
-            })?;
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        if component == std::path::Component::ParentDir {
+            return Err("Parent traversal is not allowed".into());
+        }
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err("Geosite symlinks are not editable".into())
+            }
+            Ok(_) => (),
+            Err(e) => return Err(e.into()),
         }
     }
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err("Geosite path must be a regular file".into());
+    }
+    Ok(path)
+}
 
-    crate::config_storage::atomic_write(Path::new(&resolved_path), content.as_bytes()).map_err(|e| {
-        format!(
-            "Failed to write geosite file '{}': {}",
-            resolved_path, e
+/// The C core validates, builds candidate rules, then publishes on its DNS thread.
+pub fn write_geosite_file(
+    tag: &str,
+    path: &str,
+    content: &str,
+    allow_empty: bool,
+) -> Result<(), Box<dyn Error>> {
+    use std::ffi::CString;
+    use std::io::Write;
+    if content.len() > 64 * 1024 * 1024 {
+        return Err("Geosite content exceeds 64 MiB".into());
+    }
+    let path = checked_geosite_path(path)?;
+    let parent = path.parent().ok_or("Missing Geosite parent")?;
+    let mut candidate = tempfile::NamedTempFile::new_in(parent)?;
+    candidate.write_all(content.as_bytes())?;
+    candidate.as_file().sync_all()?;
+    let tag = CString::new(tag)?;
+    let staged = CString::new(
+        candidate
+            .path()
+            .to_str()
+            .ok_or("Invalid Geosite path encoding")?,
+    )?;
+    let result = unsafe {
+        crate::smartdns::smartdns_c::geosite_replace_file(
+            tag.as_ptr(),
+            staged.as_ptr(),
+            allow_empty as i32,
         )
-    })?;
-
-    dns_log!(
-        LogLevel::INFO,
-        "Geosite file '{}' updated successfully",
-        resolved_path
-    );
+    };
+    if result != 0 {
+        return Err("Geosite candidate rejected or publication failed; previous file and rules retained (empty lists require allow_empty=true)".into());
+    }
     Ok(())
 }
 

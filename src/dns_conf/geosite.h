@@ -28,7 +28,7 @@ extern "C" {
 #define GEOSITE_DEFAULT_UPDATE_INTERVAL 300
 
 /* Maximum cached domains per geosite-dat (for reload diff) */
-#define GEOSITE_MAX_CACHED_DOMAINS 65536
+#define GEOSITE_MAX_CACHED_DOMAINS 1048576
 
 /* Diff algorithms for detecting file changes */
 enum geosite_diff_algo {
@@ -66,6 +66,7 @@ struct geosite_dat {
 	unsigned int last_update;           /* URL: last download time; local: file mtime/hash baseline */
 	atomic_t refcnt;                   /* reference count */
 	int is_url;                        /* 1 if source is a URL */
+	atomic32_t generation;             /* successful content publication counter */
 	int need_update;                   /* flag indicating update is needed */
 	int downloading;                   /* 1 if download is in progress */
 	char etag[128];                    /* last HTTP ETag for URL sources */
@@ -164,6 +165,9 @@ int geosite_download_url_files_sync_force(void);
  * Returns 0 on success, -1 if not found or not a URL source. */
 int geosite_download_single_url_file_sync(const char *name, int force);
 
+int geosite_validate_file(const char *path, int allow_empty);
+int geosite_replace_file(const char *name, const char *candidate, int allow_empty);
+
 /* Reload geosite rules into ART tree (called on main thread after download completes) */
 int geosite_reload_rules(void);
 
@@ -175,6 +179,7 @@ int geosite_download_event_init(void);
 
 /* Destroy async download eventfd */
 void geosite_download_event_destroy(void);
+void geosite_download_event_start(void);
 
 /* Get geosite feature build version string, e.g. "geosite(260403-1322)" */
 const char *geosite_build_version(void);

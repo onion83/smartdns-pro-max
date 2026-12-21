@@ -1202,6 +1202,7 @@ static void _dns_server_period_run(unsigned int msec)
 
 int dns_server_run(void)
 {
+	geosite_download_event_start();
 	struct epoll_event events[DNS_MAX_EVENTS + 1];
 	int num = 0;
 	int i = 0;
@@ -1300,6 +1301,7 @@ int dns_server_run(void)
 		}
 	}
 
+	geosite_download_event_destroy();
 	_dns_server_close_socket_server();
 	close(server.epoll_fd);
 	server.epoll_fd = -1;

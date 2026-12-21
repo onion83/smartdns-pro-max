@@ -29,6 +29,8 @@
 #include "smartdns/util.h"
 
 #include <errno.h>
+#include <ctype.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <libgen.h>
 #include <limits.h>
@@ -173,6 +175,18 @@ static int geosite_download_efd = -1;
 #endif
 
 #define MAX_LINE_LEN 4096
+#define GEOSITE_MAX_FILE_SIZE (64 * 1024 * 1024)
+
+static pthread_t geosite_main_thread;
+static int geosite_main_ready;
+static int geosite_main_started;
+static void _geosite_cancel_jobs(void);
+static int _geosite_request_commit(const char *, const char *, int, int);
+static int geosite_replaying;
+static struct geosite_dat *geosite_candidate_dat;
+static const char *geosite_candidate_path;
+static int geosite_candidate_allow_empty;
+static int _geosite_reload_rules_internal(int skip_mtime_check);
 
 /* CRC32 lookup table */
 static uint32_t crc32_table[256];
@@ -471,7 +485,7 @@ static int _domain_cache_collect(const char *domain, void *priv)
 {
 	struct geosite_domain_cache *cache = (struct geosite_domain_cache *)priv;
 	if (cache->count >= GEOSITE_MAX_CACHED_DOMAINS) {
-		return 0;
+		return -1;
 	}
 	/* Expand in chunks to avoid per-entry realloc overhead */
 	if ((cache->count % DOMAIN_CACHE_CHUNK_SIZE) == 0) {
@@ -493,18 +507,62 @@ static int _domain_cache_collect(const char *domain, void *priv)
 	return 0;
 }
 
-/* Check if a domain exists in a pre-loaded domain cache (O(N) scan, no I/O) */
+/* Sorted caches make a diff O((N+M) log(N+M)), rather than quadratic. */
+static int _domain_compare(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void _domain_cache_sort(struct geosite_domain_cache *cache)
+{
+	if (cache->count > 1) qsort(cache->domains, cache->count, sizeof(char *), _domain_compare);
+}
+
 static int _domain_cache_contains(const struct geosite_domain_cache *cache, const char *domain)
 {
-	if (cache == NULL || cache->domains == NULL) {
-		return 0;
-	}
-	for (int i = 0; i < cache->count; i++) {
-		if (strcmp(cache->domains[i], domain) == 0) {
-			return 1;
+	return cache && cache->count && bsearch(&domain, cache->domains, cache->count,
+		 sizeof(char *), _domain_compare) != NULL;
+}
+
+/* Walk directory components through held descriptors. No symlink, including
+ * a parent symlink, may redirect a managed update. */
+static int _geosite_parent_fd(const char *path, char *name, size_t size)
+{
+	char copy[DNS_MAX_PATH];
+	if (!path || strlen(path) >= sizeof(copy)) return -1;
+	safe_strncpy(copy, path, sizeof(copy));
+	int dir = open(path[0] == '/' ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dir < 0) return -1;
+	char *save = NULL, *part = strtok_r(copy, "/", &save);
+	if (!part) { close(dir); return -1; }
+	for (;;) {
+		char *next = strtok_r(NULL, "/", &save);
+		if (!strcmp(part, "..")) { close(dir); return -1; }
+		if (!next) {
+			if (!strcmp(part, ".") || strlen(part) >= size) { close(dir); return -1; }
+			safe_strncpy(name, part, size);
+			return dir;
 		}
+		int child = openat(dir, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		close(dir);
+		if (child < 0) return -1;
+		dir = child;
+		part = next;
 	}
-	return 0;
+}
+
+static int _geosite_open_file(const char *path)
+{
+	char name[DNS_MAX_PATH];
+	int dir = _geosite_parent_fd(path, name, sizeof(name));
+	if (dir < 0) return -1;
+	int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	close(dir);
+	struct stat st;
+	if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > GEOSITE_MAX_FILE_SIZE)) {
+		close(fd); fd = -1;
+	}
+	return fd;
 }
 
 void geosite_dat_table_init(void)
@@ -733,7 +791,12 @@ static int _is_url(const char *str)
 /* libcurl write callback: append data to FILE* */
 static size_t _curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
-	return fwrite(ptr, size, nmemb, (FILE *)userdata);
+	FILE *fp = userdata;
+	if (size && nmemb > SIZE_MAX / size) return 0;
+	size_t bytes = size * nmemb;
+	long position = ftell(fp);
+	if (position < 0 || bytes > GEOSITE_MAX_FILE_SIZE || (size_t)position > GEOSITE_MAX_FILE_SIZE - bytes) return 0;
+	return fwrite(ptr, 1, bytes, fp);
 }
 
 /* libcurl header callback: capture ETag from response headers */
@@ -812,7 +875,9 @@ static int _download_file(const char *url, const char *output_path, const char *
 		return -1;
 	}
 
-	fp = fopen(output_path, "wb");
+	int output_fd = open(output_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+	fp = output_fd < 0 ? NULL : fdopen(output_fd, "wb");
+	if (output_fd >= 0 && fp == NULL) close(output_fd);
 	if (fp == NULL) {
 		tlog(TLOG_ERROR, "geosite: failed to create file %s: %s", output_path, strerror(errno));
 		curl_easy_cleanup(curl);
@@ -826,6 +891,7 @@ static int _download_file(const char *url, const char *output_path, const char *
 	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+	curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)GEOSITE_MAX_FILE_SIZE);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, (long)geosite_updater.http_timeout > 30 ? 30L : (long)geosite_updater.http_timeout);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)geosite_updater.http_timeout);
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, geosite_updater.user_agent);
@@ -867,7 +933,8 @@ static int _download_file(const char *url, const char *output_path, const char *
 		tlog(TLOG_ERROR, "geosite: download %s failed: %s", url, errbuf[0] ? errbuf : curl_easy_strerror(res));
 	}
 
-	fclose(fp);
+	if (ferror(fp) || fflush(fp) || fsync(fileno(fp))) ret = -1;
+	if (fclose(fp)) ret = -1;
 	curl_easy_cleanup(curl);
 	if (headers) curl_slist_free_all(headers);
 
@@ -1022,79 +1089,83 @@ static int _is_valid_domain(const char *domain)
 }
 
 /* Parse a geosite list file and call callback for each domain */
+/* One strict parser for validation, downloading and rule construction.
+ * No silent dropping of invalid/truncated lines or callback failures. */
 static int _parse_geosite_file(const char *file, geosite_domain_cb callback, void *priv)
 {
-	FILE *fp = NULL;
-	char line[MAX_LINE_LEN];
-	char value[DNS_MAX_CNAME_LEN];
-	int line_no = 0;
-	int filed_num = 0;
-	int ret = 0;
-
-	fp = fopen(file, "r");
-	if (fp == NULL) {
-		tlog(TLOG_ERROR, "open geosite file %s error, %s", file, strerror(errno));
-		return -1;
-	}
-
-	line_no = 0;
-	while (fgets(line, MAX_LINE_LEN, fp)) {
-		char *p = line;
+	int fd = _geosite_open_file(file);
+	if (fd < 0) return -1;
+	FILE *fp = fdopen(fd, "r");
+	if (!fp) { close(fd); return -1; }
+	char *line = NULL;
+	size_t capacity = 0, total = 0;
+	ssize_t len;
+	int ret = 0, line_no = 0;
+	while ((len = getline(&line, &capacity, fp)) >= 0) {
 		line_no++;
-
-		/* skip UTF-8 BOM */
-		if (line_no == 1 && (unsigned char)line[0] == 0xEF && (unsigned char)line[1] == 0xBB &&
-			(unsigned char)line[2] == 0xBF) {
-			p += 3;
-		}
-
-		filed_num = sscanf(p, "%255s", value);
-		if (filed_num <= 0) {
-			continue;
-		}
-
-		if (value[0] == '#' || value[0] == '\n' || value[0] == '\0') {
-			continue;
-		}
-
-		/* Normalize domain */
+		total += len;
+		if (len >= MAX_LINE_LEN || total > GEOSITE_MAX_FILE_SIZE || memchr(line, 0, len)) { ret = -1; break; }
+		char *p = line;
+		if (line_no == 1 && len >= 3 && !memcmp(p, "\xef\xbb\xbf", 3)) p += 3;
+		while (isspace((unsigned char)*p)) p++;
+		if (!*p || *p == '#') continue;
+		char *end = p;
+		while (*end && !isspace((unsigned char)*end)) end++;
+		char *tail = end;
+		if (*end) *tail++ = 0;
+		while (isspace((unsigned char)*tail)) tail++;
+		if (*tail && *tail != '#') { ret = -1; break; }
+		while (*p == '.') p++;
 		char domain[DNS_MAX_CNAME_LEN];
-		char *d_ptr = value;
-
-		/* remove leading dots */
-		while (*d_ptr == '.') {
-			if (*(d_ptr + 1) == '\0') {
-				break;
-			}
-			d_ptr++;
-		}
-
-		/* skip empty domain */
-		if (*d_ptr == '\0') {
-			continue;
-		}
-
-		/* Convert to punycode if needed */
-		if (utf8_to_punycode(d_ptr, strlen(d_ptr), domain, sizeof(domain)) <= 0) {
-			tlog(TLOG_WARN, "process geosite file %s: skip invalid domain at line %d (punycode failed: %s).", file, line_no, d_ptr);
-			continue;
-		}
-
-		/* Validate domain format */
-		if (!_is_valid_domain(domain)) {
-			tlog(TLOG_WARN, "process geosite file %s: skip invalid domain '%s' at line %d.", file, domain, line_no);
-			continue;
-		}
-
-		ret = callback(domain, priv);
-		if (ret != 0) {
-			tlog(TLOG_WARN, "process geosite file %s failed at line %d.", file, line_no);
-			/* Continue processing other lines */
-		}
+		if (strlen(p) >= sizeof(domain) || utf8_to_punycode(p, strlen(p), domain, sizeof(domain)) <= 0 ||
+			!_is_valid_domain(domain) || callback(domain, priv) != 0) { ret = -1; break; }
 	}
+	if (ferror(fp)) ret = -1;
+	if (ret) tlog(TLOG_ERROR, "invalid geosite candidate %s near line %d", file, line_no);
+	free(line);
+	if (fclose(fp)) ret = -1;
+	return ret;
+}
 
-	fclose(fp);
-	return 0;
+static int _geosite_count(const char *domain, void *priv)
+{
+	int *count = priv;
+	(void)domain;
+	return ++*count > GEOSITE_MAX_CACHED_DOMAINS ? -1 : 0;
+}
+
+int geosite_validate_file(const char *path, int allow_empty)
+{
+	int count = 0;
+	return _parse_geosite_file(path, _geosite_count, &count) == 0 && (allow_empty || count > 0) ? 0 : -1;
+}
+
+/* Publish only after the candidate rule trees have been built successfully. */
+static int _geosite_publish_candidate(void)
+{
+	if (!geosite_candidate_dat) return 0;
+	char target[DNS_MAX_PATH], source[DNS_MAX_PATH];
+	int dir = _geosite_parent_fd(geosite_candidate_dat->file, target, sizeof(target));
+	int staged_dir = _geosite_parent_fd(geosite_candidate_path, source, sizeof(source));
+	if (dir < 0 || staged_dir < 0) { if (dir >= 0) close(dir); if (staged_dir >= 0) close(staged_dir); return -1; }
+	struct stat previous, staged, directory;
+	if (fstat(dir, &directory) || (directory.st_mode & 0022)) { close(dir); close(staged_dir); return -1; }
+	int have_old = fstatat(dir, target, &previous, AT_SYMLINK_NOFOLLOW) == 0;
+	int fd = openat(staged_dir, source, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	int ret = -1;
+	if (fd < 0 || fstat(fd, &staged) || !S_ISREG(staged.st_mode)) goto out;
+	if (have_old && !S_ISREG(previous.st_mode)) goto out;
+	if (have_old && ((staged.st_uid != previous.st_uid || staged.st_gid != previous.st_gid) &&
+		fchown(fd, previous.st_uid, previous.st_gid))) goto out;
+	if (fchmod(fd, have_old ? previous.st_mode & 0777 : 0600) || fsync(fd)) goto out;
+	if (renameat(staged_dir, source, dir, target)) goto out;
+	/* Publication succeeded. A durability warning must not pretend it rolled back. */
+	if (fsync(dir)) tlog(TLOG_WARN, "geosite saved, directory sync failed: %s", strerror(errno));
+	ret = 0;
+ out:
+	if (fd >= 0) close(fd);
+	close(dir); close(staged_dir);
+	return ret;
 }
 
 #ifdef __linux__
@@ -1109,16 +1180,19 @@ int geosite_download_event_init(void)
 	if (geosite_download_efd >= 0) {
 		return 0;
 	}
+	geosite_main_thread = pthread_self();
 	geosite_download_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 	if (geosite_download_efd < 0) {
 		tlog(TLOG_ERROR, "geosite: create download eventfd failed, %s", strerror(errno));
 		return -1;
 	}
+	geosite_main_ready = 1;
 	return 0;
 }
 
 void geosite_download_event_destroy(void)
 {
+	_geosite_cancel_jobs();
 	if (geosite_download_efd >= 0) {
 		close(geosite_download_efd);
 		geosite_download_efd = -1;
@@ -1169,29 +1243,15 @@ struct geosite_download_arg {
  */
 static int _geosite_download_one_url(struct geosite_dat *dat, char *out_etag)
 {
+	int generation = atomic32_read(&dat->generation);
 	int ret = -1;
-	char temp_file[DNS_MAX_PATH];
-	int domain_count = 0;
-
-	/* Use system temp directory for download staging, not data-dir */
+	char temp_file[DNS_MAX_PATH], workspace[DNS_MAX_PATH];
 	const char *tmpdir = getenv("TMPDIR");
-	if (tmpdir == NULL || tmpdir[0] == '\0') {
-		tmpdir = P_tmpdir;
-	}
-	if (tmpdir == NULL || tmpdir[0] == '\0') {
-		tmpdir = "/tmp";
-	}
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wformat-truncation"
-	snprintf(temp_file, sizeof(temp_file), "%s/smartdns-geosite.XXXXXX", tmpdir);
-	temp_file[sizeof(temp_file) - 8] = '\0';
-#pragma GCC diagnostic pop
-
-	int fd = mkstemp(temp_file);
-	if (fd < 0) {
-		tlog(TLOG_ERROR, "geosite-dat %s: create temp file failed: %s", dat->name, strerror(errno));
-		return -1;
-	}
+	if (!tmpdir || !*tmpdir) tmpdir = "/tmp";
+	if (snprintf(workspace, sizeof(workspace), "%s/smartdns-geosite.XXXXXX", tmpdir) >= (int)sizeof(workspace) || !mkdtemp(workspace)) return -1;
+	if (snprintf(temp_file, sizeof(temp_file), "%s/input", workspace) >= (int)sizeof(temp_file)) { rmdir(workspace); return -1; }
+	int fd = open(temp_file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd < 0) { rmdir(workspace); return -1; }
 	close(fd);
 
 	/* Download with ETag support, retry on failure */
@@ -1208,6 +1268,7 @@ static int _geosite_download_one_url(struct geosite_dat *dat, char *out_etag)
 
 	if (ret == 1) {
 		unlink(temp_file);
+		rmdir(workspace);
 		const char *algo_name = (geosite_updater.diff_algo == GEOSITE_DIFF_CRC32) ? "crc32" :
 		                        (geosite_updater.diff_algo == GEOSITE_DIFF_MD5)   ? "md5" : "mtime";
 		tlog(TLOG_DEBUG, "geosite-dat %s: content not changed (ETag 304, skipped %s check)",
@@ -1216,87 +1277,39 @@ static int _geosite_download_one_url(struct geosite_dat *dat, char *out_etag)
 	}
 	if (ret != 0) {
 		unlink(temp_file);
+		rmdir(workspace);
 		return -1; /* download failed */
 	}
 
-	/* Normalize: parse downloaded file and rewrite with validated domains */
-	FILE *fp_in = fopen(temp_file, "r");
-	if (fp_in == NULL) {
-		tlog(TLOG_ERROR, "geosite-dat %s: open temp file failed: %s", dat->name, strerror(errno));
-		unlink(temp_file);
-		return -1;
+	/* Parse before publication. Keep the original response bytes; normalization
+	 * happens in the shared parser and its retained domain cache. */
+	if (geosite_validate_file(temp_file, 0)) { unlink(temp_file); rmdir(workspace); return -1; }
+	char target_name[DNS_MAX_PATH], parent[DNS_MAX_PATH], candidate[DNS_MAX_PATH + 32];
+	int parent_fd = _geosite_parent_fd(dat->file, target_name, sizeof(target_name));
+	if (parent_fd < 0) { unlink(temp_file); rmdir(workspace); return -1; }
+	close(parent_fd);
+	safe_strncpy(parent, dat->file, sizeof(parent));
+	char *slash = strrchr(parent, '/');
+	if (slash) { if (slash == parent) slash[1] = 0; else *slash = 0; } else safe_strncpy(parent, ".", sizeof(parent));
+	if (snprintf(candidate, sizeof(candidate), "%s/.geosite-XXXXXX", parent) >= (int)sizeof(candidate)) { unlink(temp_file); rmdir(workspace); return -1; }
+	int output = mkstemp(candidate);
+	int input = _geosite_open_file(temp_file);
+	ret = -1;
+	if (output >= 0 && input >= 0) {
+		char buffer[8192]; ssize_t n;
+		ret = 0;
+		while ((n = read(input, buffer, sizeof(buffer))) > 0) {
+			ssize_t pos = 0;
+			while (pos < n) { ssize_t written = write(output, buffer + pos, n - pos); if (written <= 0) { ret = -1; break; } pos += written; }
+			if (ret) break;
+		}
+		if (n < 0 || fsync(output)) ret = -1;
 	}
-
-	char out_file[DNS_MAX_PATH + 4]; /* extra 4 for ".new" suffix */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wformat-truncation"
-	snprintf(out_file, sizeof(out_file), "%s.new", dat->file);
-#pragma GCC diagnostic pop
-	out_file[sizeof(out_file) - 5] = '\0';
-
-	FILE *fp_out = fopen(out_file, "w");
-	if (fp_out == NULL) {
-		tlog(TLOG_ERROR, "geosite-dat %s: create output file failed: %s", dat->name, strerror(errno));
-		fclose(fp_in);
-		unlink(temp_file);
-		return -1;
-	}
-
-	char line[MAX_LINE_LEN];
-	char value[DNS_MAX_CNAME_LEN];
-	int line_no = 0;
-	while (fgets(line, MAX_LINE_LEN, fp_in)) {
-		char *p = line;
-		line_no++;
-		/* skip UTF-8 BOM */
-		if (line_no == 1 && (unsigned char)line[0] == 0xEF && (unsigned char)line[1] == 0xBB &&
-			(unsigned char)line[2] == 0xBF) {
-			p += 3;
-		}
-		int filed_num = sscanf(p, "%255s", value);
-		if (filed_num <= 0) {
-			continue;
-		}
-		if (value[0] == '#' || value[0] == '\n' || value[0] == '\0') {
-			fprintf(fp_out, "%s", line);
-			continue;
-		}
-		char domain[DNS_MAX_CNAME_LEN];
-		char *d_ptr = value;
-		while (*d_ptr == '.') {
-			if (*(d_ptr + 1) == '\0') break;
-			d_ptr++;
-		}
-		if (*d_ptr == '\0') {
-			fprintf(fp_out, "%s", line);
-			continue;
-		}
-		if (utf8_to_punycode(d_ptr, strlen(d_ptr), domain, sizeof(domain)) <= 0) {
-			fprintf(fp_out, "%s", line);
-			continue;
-		}
-		if (!_is_valid_domain(domain)) {
-			continue;
-		}
-		fprintf(fp_out, "%s\n", domain);
-		domain_count++;
-	}
-
-	fclose(fp_in);
-	fclose(fp_out);
-
-	/* Atomic rename */
-	ret = rename(out_file, dat->file);
-	if (ret != 0) {
-		tlog(TLOG_ERROR, "geosite-dat %s: rename failed: %s", dat->name, strerror(errno));
-		unlink(out_file);
-		unlink(temp_file);
-		return -1;
-	}
-
-	unlink(temp_file);
-	tlog(TLOG_DEBUG, "geosite-dat %s: download complete (%d domains normalized)", dat->name, domain_count);
-	return 0; /* success */
+	if (input >= 0) close(input);
+	if (output >= 0 && close(output)) ret = -1;
+	if (!ret) ret = _geosite_request_commit(dat->name, candidate, 0, generation);
+	unlink(candidate); unlink(temp_file); rmdir(workspace);
+	return ret;
 }
 
 #ifdef __linux__
@@ -1467,6 +1480,7 @@ static void _geosite_sync_print(const char *fmt, ...)
 
 static int _geosite_download_url_files_sync(int force)
 {
+	int failed = 0;
 	struct geosite_dat *dat = NULL;
 	unsigned long i = 0;
 
@@ -1502,6 +1516,7 @@ static int _geosite_download_url_files_sync(int force)
 				tlog(TLOG_ERROR, "geosite-dat %s: sync download failed after %d retries", dat->name,
 					 geosite_updater.http_retry + 1);
 				_geosite_sync_print("  %s: download failed\n", dat->name);
+				failed = 1;
 				continue;
 			}
 
@@ -1525,7 +1540,8 @@ static int _geosite_download_url_files_sync(int force)
 	}
 
 	/* Reload rules if any files were updated */
-	return _geosite_reload_rules_internal(1);
+	int reload_result = geosite_reload_rules();
+	return failed ? -1 : reload_result;
 }
 
 /* Download URL sources that have no cached file yet; cached sources are used
@@ -1603,7 +1619,7 @@ int geosite_download_single_url_file_sync(const char *name, int force)
 	tlog(TLOG_INFO, "geosite-dat %s: sync download complete, file updated", dat->name);
 
 	/* Reload rules (skip mtime re-check, download already confirmed) */
-	return _geosite_reload_rules_internal(1);
+	return geosite_reload_rules();
 }
 
 /* Check geosite data sources for updates.
@@ -1649,10 +1665,7 @@ int geosite_check_and_download(void)
 			dat->downloading = 1;
 
 			/* Cache current domains before download (for diff-based reload) */
-			_domain_cache_free(&dat->old_domains);
-			if (access(dat->file, F_OK) == 0) {
-				_parse_geosite_file(dat->file, _domain_cache_collect, &dat->old_domains);
-			}
+
 
 			struct geosite_download_arg *arg = zalloc(1, sizeof(*arg));
 			if (arg == NULL) {
@@ -1710,28 +1723,60 @@ int geosite_check_and_download(void)
  * Returns 0 on success, -1 if the dat is not found. */
 int geosite_dat_mark_updated(const char *name)
 {
-	struct geosite_dat *dat = _geosite_dat_find_by_name(name);
-
-	if (dat == NULL) {
-		tlog(TLOG_ERROR, "geosite-dat '%s': not found in config", name);
-		return -1;
-	}
-
-	dat->need_update = 1;
-	tlog(TLOG_INFO, "geosite-dat %s: file updated, reloading domain rules", name);
-	return geosite_reload_rules();
+	return _geosite_request_commit(name, NULL, 0, -1);
 }
 
 /* Reload geosite rules into ART tree (internal, with mtime check control).
  * When skip_mtime_check is set, the mtime verification for URL sources is bypassed.
  * This is used by synchronous download paths where the file has already been
  * written and confirmed, avoiding a race between time(NULL) and stat().st_mtime. */
+struct geosite_rule_stage {
+	struct geosite_rule_stage *next;
+	struct dns_conf_group *live;
+	struct dns_conf_group candidate;
+};
+
+static int _geosite_clone_leaf(void *data, const unsigned char *key, uint32_t len, void *value)
+{
+	art_tree *tree = data;
+	struct dns_domain_rule *rule = value;
+	atomic32_inc(&rule->refcnt);
+	art_insert(tree, key, len, rule);
+	if (art_search(tree, key, len) != rule) { _config_domain_rule_free(rule); return -1; }
+	return 0;
+}
+
+static void _geosite_stage_free(struct geosite_rule_stage *stage)
+{
+	while (stage) {
+		struct geosite_rule_stage *next = stage->next;
+		art_iter(&stage->candidate.domain_rule.tree, _config_domain_iter_free, NULL);
+		art_tree_destroy(&stage->candidate.domain_rule.tree);
+		free(stage); stage = next;
+	}
+}
+
+static struct dns_conf_group *_geosite_stage_group(struct geosite_rule_stage **stages, struct dns_conf_group *live)
+{
+	struct geosite_rule_stage *stage = *stages;
+	for (; stage; stage = stage->next) if (stage->live == live) return &stage->candidate;
+	stage = calloc(1, sizeof(*stage));
+	if (!stage) return NULL;
+	stage->live = live;
+	stage->candidate = *live;
+	art_tree_init(&stage->candidate.domain_rule.tree);
+	stage->next = *stages; *stages = stage;
+	if (art_iter(&live->domain_rule.tree, _geosite_clone_leaf, &stage->candidate.domain_rule.tree)) return NULL;
+	return &stage->candidate;
+}
+
 static int _geosite_reload_rules_internal(int skip_mtime_check)
 {
 	struct geosite_dat *dat = NULL;
 	struct hlist_node *tmp = NULL;
 	unsigned long i = 0;
 	int has_update = 0;
+	struct geosite_rule_stage *stages = NULL;
 
 	/* Check if any dat needs update */
 	hash_for_each_safe(geosite_dat_table.dats, i, tmp, dat, node)
@@ -1783,17 +1828,40 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 		return 0;
 	}
 
-	/* Preload new domain lists for all dat sources that need update.
-	 * This allows in-memory diff (old vs new) without file I/O during reload. */
-	hash_for_each_safe(geosite_dat_table.dats, i, tmp, dat, node)
-	{
-		if (!dat->need_update) {
-			continue;
-		}
+	/* Preload before modifying rules. Replays consume this exact parsed snapshot. */
+	hash_for_each_safe(geosite_dat_table.dats, i, tmp, dat, node) {
 		_domain_cache_free(&dat->new_domains);
-		if (access(dat->file, F_OK) == 0) {
-			_parse_geosite_file(dat->file, _domain_cache_collect, &dat->new_domains);
+		const char *path = dat == geosite_candidate_dat ? geosite_candidate_path : dat->file;
+		if (_parse_geosite_file(path, _domain_cache_collect, &dat->new_domains)) {
+			tlog(TLOG_ERROR, "geosite: candidate rejected, old rules retained (%s)", dat->name);
+			goto fail_caches;
 		}
+		if (dat->new_domains.count == 0 && dat->old_domains.count > 0 &&
+			(dat != geosite_candidate_dat || !geosite_candidate_allow_empty)) {
+			tlog(TLOG_ERROR, "geosite: empty replacement requires explicit consent (%s)", dat->name);
+			goto fail_caches;
+		}
+		_domain_cache_sort(&dat->old_domains);
+		_domain_cache_sort(&dat->new_domains);
+	}
+
+	/* Identical domain sets need only publish the edited bytes/comments. Do not
+	 * rebuild ART nodes, replay rules or flush DNS answers for a no-op update. */
+	int domains_changed = 0;
+	hash_for_each_safe(geosite_dat_table.dats, i, tmp, dat, node) {
+		if (dat->old_domains.count != dat->new_domains.count) { domains_changed = 1; break; }
+		for (int d = 0; d < dat->old_domains.count; d++) {
+			if (strcmp(dat->old_domains.domains[d], dat->new_domains.domains[d])) { domains_changed = 1; break; }
+		}
+		if (domains_changed) break;
+	}
+	if (!domains_changed) {
+		if (_geosite_publish_candidate()) goto fail_caches;
+		hash_for_each_safe(geosite_dat_table.dats, i, tmp, dat, node) {
+			_domain_cache_free(&dat->new_domains);
+			if (dat->need_update) { dat->need_update = 0; dat->downloading = 0; }
+		}
+		return 0;
 	}
 
 	struct geosite_domain_rule_entry *entry = NULL;
@@ -1819,6 +1887,7 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 	const char *algo_name = (geosite_updater.diff_algo == GEOSITE_DIFF_CRC32) ? "crc32" :
 	                        (geosite_updater.diff_algo == GEOSITE_DIFF_MD5)   ? "md5" : "mtime";
 	tlog(TLOG_INFO, "geosite: %s changed (%s), reloading domain rules", changed_names, algo_name);
+	geosite_replaying = 1;
 	list_for_each_entry_safe(entry, tmp_entry, &geosite_domain_rule_list, list)
 	{
 		tlog(TLOG_DEBUG, "geosite: reloading rules for set '%s' (argc=%d, group=%s)",
@@ -1839,10 +1908,12 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 				tlog(TLOG_WARN, "geosite: rule group '%s' not found, using default", entry->rule_group);
 			}
 		}
+		target_rule = _geosite_stage_group(&stages, target_rule);
+		if (!target_rule) goto fail_caches;
 		struct dns_conf_group_info *tmp_group = _config_push_temp_rule_group(target_rule);
 		if (tmp_group == NULL) {
 			tlog(TLOG_ERROR, "geosite: failed to push temp rule group for set '%s'", entry->set_name);
-			continue;
+			goto fail_caches;
 		}
 
 		const char *set_ref_name = _geosite_extract_set_name(entry->set_name);
@@ -1890,10 +1961,12 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 			char **argv_copy = calloc(entry->argc, sizeof(char *));
 			if (argv_copy != NULL) {
 				memcpy(argv_copy, entry->argv, entry->argc * sizeof(char *));
-				_config_domain_rules(NULL, entry->argc, argv_copy);
+				int applied = _config_domain_rules(NULL, entry->argc, argv_copy);
 				free(argv_copy);
+				if (applied) { _config_pop_temp_rule_group(tmp_group); goto fail_caches; }
 			} else {
 				tlog(TLOG_ERROR, "geosite: failed to allocate argv copy for set '%s'", entry->set_name);
+				_config_pop_temp_rule_group(tmp_group); goto fail_caches;
 			}
 		}
 
@@ -1903,14 +1976,21 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 		_config_pop_temp_rule_group(tmp_group);
 	}
 
+	geosite_replaying = 0;
+	if (_geosite_publish_candidate()) goto fail_caches;
+	/* The DNS main thread commits all group roots without serving a query
+	 * between swaps. Shared leaves use the existing copy-on-write refcounts. */
+	for (struct geosite_rule_stage *stage = stages; stage; stage = stage->next) {
+		art_tree old = stage->live->domain_rule.tree;
+		stage->live->domain_rule.tree = stage->candidate.domain_rule.tree;
+		stage->candidate.domain_rule.tree = old;
+		stage->live->has_ip_rule_cname = stage->candidate.has_ip_rule_cname;
+	}
+	_geosite_stage_free(stages); stages = NULL;
 	/* Group stack is restored to NULL (post-config-parsing state) */
 
 	hash_for_each_safe(geosite_dat_table.dats, i, tmp, dat, node)
 	{
-		if (!dat->need_update) {
-			continue;
-		}
-
 		/* Detect real content change (domains added or removed) so the DNS
 		 * cache is flushed only when rules actually changed — a reload
 		 * triggered by identical content must not wipe the cache. */
@@ -1946,15 +2026,123 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 		 total_added, total_deleted);
 
 	return 0;
+ fail_caches:
+	geosite_replaying = 0;
+	_geosite_stage_free(stages);
+	hash_for_each_safe(geosite_dat_table.dats, i, tmp, dat, node) _domain_cache_free(&dat->new_domains);
+	return -1;
 }
 
-/* Public wrapper: reload with mtime check (for async/eventfd path). */
+/* Workers stage files, but only the DNS thread publishes rule trees. */
+struct geosite_commit_job {
+	struct geosite_commit_job *next;
+	const char *name;
+	const char *candidate;
+	int allow_empty;
+	int generation;
+	int done;
+	int result;
+	pthread_cond_t ready;
+};
+static pthread_mutex_t geosite_jobs_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct geosite_commit_job *geosite_jobs;
+
+
+static int _geosite_commit(const char *name, const char *candidate, int allow_empty, int generation)
+{
+	struct geosite_dat *dat = name ? _geosite_dat_find_by_name(name) : NULL;
+	if (name && !dat) return -1;
+	if (dat && generation >= 0 && atomic32_read(&dat->generation) != (uint32_t)generation) return -1;
+	if (candidate && geosite_validate_file(candidate, allow_empty)) return -1;
+	int old_flag = dat ? dat->need_update : 0;
+	if (dat) dat->need_update = 1;
+	geosite_candidate_dat = candidate ? dat : NULL;
+	geosite_candidate_path = candidate;
+	geosite_candidate_allow_empty = allow_empty;
+	int result = _geosite_reload_rules_internal(1);
+	geosite_candidate_dat = NULL; geosite_candidate_path = NULL; geosite_candidate_allow_empty = 0;
+	if (result && dat) dat->need_update = old_flag;
+	if (!result && dat && candidate) { atomic32_inc(&dat->generation); dat->etag[0] = 0; }
+	return result;
+}
+
+void geosite_download_event_start(void)
+{
+	pthread_mutex_lock(&geosite_jobs_lock);
+	geosite_main_thread = pthread_self();
+	geosite_main_started = 1;
+	geosite_main_ready = 1;
+	pthread_mutex_unlock(&geosite_jobs_lock);
+}
+
+static void _geosite_cancel_jobs(void)
+{
+	pthread_mutex_lock(&geosite_jobs_lock);
+	geosite_main_ready = 0;
+	while (geosite_jobs) {
+		struct geosite_commit_job *job = geosite_jobs;
+		geosite_jobs = job->next;
+		job->result = -1; job->done = 1;
+		pthread_cond_signal(&job->ready);
+	}
+	pthread_mutex_unlock(&geosite_jobs_lock);
+}
+
+static int _geosite_request_commit(const char *name, const char *candidate, int allow_empty, int generation)
+{
+	pthread_mutex_lock(&geosite_jobs_lock);
+	if (!geosite_main_ready && geosite_main_started) { pthread_mutex_unlock(&geosite_jobs_lock); return -1; }
+	if (!geosite_main_ready || pthread_equal(pthread_self(), geosite_main_thread)) {
+		pthread_mutex_unlock(&geosite_jobs_lock);
+		return _geosite_commit(name, candidate, allow_empty, generation);
+	}
+	struct geosite_commit_job job = {.name = name, .candidate = candidate, .allow_empty = allow_empty, .generation = generation,
+		.ready = PTHREAD_COND_INITIALIZER};
+	struct geosite_commit_job **tail = &geosite_jobs;
+	while (*tail) tail = &(*tail)->next;
+	*tail = &job;
+#ifdef __linux__
+	uint64_t value = 1;
+	if (write(geosite_download_efd, &value, sizeof(value)) < 0 && errno != EAGAIN) {
+		*tail = NULL;
+		pthread_mutex_unlock(&geosite_jobs_lock);
+		pthread_cond_destroy(&job.ready);
+		return -1;
+	}
+#endif
+	while (!job.done) pthread_cond_wait(&job.ready, &geosite_jobs_lock);
+	pthread_mutex_unlock(&geosite_jobs_lock);
+	pthread_cond_destroy(&job.ready);
+	return job.result;
+}
+
+int geosite_replace_file(const char *name, const char *candidate, int allow_empty)
+{
+	if (!name || !candidate) return -1;
+	return _geosite_request_commit(name, candidate, allow_empty, -1);
+}
+
+/* Eventfd entry on the DNS main thread: publish queued candidates first. */
 int geosite_reload_rules(void)
 {
+	pthread_mutex_lock(&geosite_jobs_lock);
+	if (geosite_main_ready && !pthread_equal(pthread_self(), geosite_main_thread)) {
+		pthread_mutex_unlock(&geosite_jobs_lock);
+		return _geosite_request_commit(NULL, NULL, 0, -1);
+	}
+	while (geosite_jobs) {
+		struct geosite_commit_job *job = geosite_jobs;
+		geosite_jobs = job->next;
+		pthread_mutex_unlock(&geosite_jobs_lock);
+		int result = _geosite_commit(job->name, job->candidate, job->allow_empty, job->generation);
+		pthread_mutex_lock(&geosite_jobs_lock);
+		job->result = result; job->done = 1;
+		pthread_cond_signal(&job->ready);
+	}
+	pthread_mutex_unlock(&geosite_jobs_lock);
 	return _geosite_reload_rules_internal(0);
 }
 
-/* Iterate domains in a geosite-set */
 int geosite_set_foreach_domain(const char *set_name, geosite_domain_cb callback, void *priv)
 {
 	uint32_t key = hash_string(set_name);
@@ -1983,13 +2171,18 @@ int geosite_set_foreach_domain(const char *set_name, geosite_domain_cb callback,
 		}
 
 		/* Check if file exists */
-		if (access(dat->file, F_OK) != 0) {
+		if (!geosite_replaying && access(dat->file, F_OK) != 0) {
 			tlog(TLOG_WARN, "geosite-dat %s file %s not accessible.", dat->name, dat->file);
 			geosite_dat_put(dat);
 			continue;
 		}
 
-		ret = _parse_geosite_file(dat->file, callback, priv);
+		if (geosite_replaying) {
+			for (int d = 0; d < dat->new_domains.count; d++) {
+				ret = callback(dat->new_domains.domains[d], priv);
+				if (ret) break;
+			}
+		} else ret = _parse_geosite_file(dat->file, callback, priv);
 		geosite_dat_put(dat);
 
 		if (ret != 0) {
@@ -2009,13 +2202,19 @@ int geosite_dat_foreach_domain(const char *dat_name, geosite_domain_cb callback,
 		return -1;
 	}
 
-	if (access(dat->file, F_OK) != 0) {
+	if (!geosite_replaying && access(dat->file, F_OK) != 0) {
 		tlog(TLOG_WARN, "geosite-dat %s file %s not accessible.", dat->name, dat->file);
 		geosite_dat_put(dat);
 		return -1;
 	}
 
-	int ret = _parse_geosite_file(dat->file, callback, priv);
+	int ret = 0;
+	if (geosite_replaying) {
+			for (int d = 0; d < dat->new_domains.count; d++) {
+				ret = callback(dat->new_domains.domains[d], priv);
+				if (ret) break;
+			}
+		} else ret = _parse_geosite_file(dat->file, callback, priv);
 	geosite_dat_put(dat);
 
 	return ret;

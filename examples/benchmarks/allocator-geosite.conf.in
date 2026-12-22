@@ -1,0 +1,54 @@
+# Benchmark template; placeholders are expanded by test/benchmark-geosite-allocators.py.
+# Loads every source and set from examples/conf/geosite.conf using local snapshots.
+server-name smartdns-geosite-benchmark
+bind 127.0.0.1:{dns_port}
+server 127.0.0.1:9 -g free -g block -g isp
+cache-size 0
+prefetch-domain yes
+mdns-lookup no
+dualstack-ip-selection no
+geosite-updater 0 -data-dir {root}/geosite -diff-algo crc32
+########## geosite-dat ################
+
+geosite-dat gfw {data}
+geosite-dat ai {list_dir}/ai.list
+geosite-dat openai {list_dir}/openai.list
+geosite-dat netfix {list_dir}/netfix.list
+geosite-dat ad {list_dir}/ad.list
+geosite-dat win-spy {list_dir}/win-spy.list
+geosite-dat meta {list_dir}/meta.list
+geosite-dat apple {list_dir}/apple.list
+geosite-dat microsoft {list_dir}/microsoft.list
+geosite-dat crypto {list_dir}/crypto.list
+geosite-dat tld-!cn {list_dir}/tld-!cn.list
+# geosite-dat site-block site-block.list
+
+########## geosite-set ################
+
+geosite-set group-block ad win-spy
+geosite-set group-free gfw netfix tld-!cn
+geosite-set group-ai ai openai meta
+geosite-set group-crypto crypto
+geosite-set group-isp apple microsoft
+
+########## domain-rules ################
+
+#domain-rules /domain-set:group-block/ -n block -a #
+domain-rules /domain-set:group-block/ -n block -a # -speed-check-mode none
+
+domain-rules /geosite-set:group-isp/ -n isp
+domain-rules /geosite-set:group-free/ -n free -speed-check-mode none
+domain-rules /geosite-set:group-ai/ -n free -speed-check-mode none
+domain-rules /geosite-set:group-crypto/ -n free -speed-check-mode none
+
+# Deterministic answers let the runner check that rules really work.
+geosite-set benchmark-gfw gfw
+domain-rules /geosite-set:benchmark-gfw/ -c none -a 192.0.2.99
+address /health.home.arpa/192.0.2.98
+plugin {plugin}
+smartdns-ui.ip http://127.0.0.1:{http_port}
+smartdns-ui.user benchmark
+smartdns-ui.password isolated-benchmark-only
+data-dir {root}/db
+log-file {root}/daemon.log
+log-level error

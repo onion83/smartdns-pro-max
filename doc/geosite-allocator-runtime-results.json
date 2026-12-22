@@ -1,0 +1,1490 @@
+[
+  {
+    "c": "system",
+    "rust": "jemalloc",
+    "repeat": 0,
+    "initial_load_memory_kib": {
+      "VmRSS": 19552,
+      "VmHWM": 19552
+    },
+    "listener_ready_ms": 248.6757349997788,
+    "full_ready_ms": 497.6443460000155,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.1411665002706286,
+      "p95": 0.8539430000382708,
+      "p99": 2.1542089998547453,
+      "max": 2.9406990006464184
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.10473200018168427,
+      "p95": 1.1644850001175655,
+      "p99": 2.315304000148899,
+      "max": 3.1002539999462897
+    },
+    "startup_memory_kib": {
+      "VmRSS": 23540,
+      "VmHWM": 23540
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 14.263313999435923,
+          "p95": 14.933290999579185,
+          "p99": 14.933290999579185,
+          "max": 14.933290999579185
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 7.6300970004012925,
+          "p95": 13.549815000260423,
+          "p99": 13.549815000260423,
+          "max": 13.549815000260423
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.09999999999999998,
+        "memory_kib": {
+          "VmRSS": 24504,
+          "VmHWM": 24504
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 37.668496999685885,
+          "p95": 59.44671999986895,
+          "p99": 59.44671999986895,
+          "max": 59.44671999986895
+        },
+        "dns_during_updates_ms": {
+          "count": 17,
+          "median": 28.582928000105312,
+          "p95": 53.15041599988035,
+          "p99": 53.15041599988035,
+          "max": 53.15041599988035
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.3400000000000001,
+        "memory_kib": {
+          "VmRSS": 25972,
+          "VmHWM": 25972
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 40.21431599994685,
+          "p95": 45.250250000208325,
+          "p99": 45.250250000208325,
+          "max": 45.250250000208325
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 31.205566000608087,
+          "p95": 38.406338999266154,
+          "p99": 38.406338999266154,
+          "max": 38.406338999266154
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.3599999999999999,
+        "memory_kib": {
+          "VmRSS": 26548,
+          "VmHWM": 26548
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 43.52529800053162,
+          "p95": 51.34282800008805,
+          "p99": 51.34282800008805,
+          "max": 51.34282800008805
+        },
+        "dns_during_updates_ms": {
+          "count": 14,
+          "median": 33.65758799964169,
+          "p95": 52.55810299968289,
+          "p99": 52.55810299968289,
+          "max": 52.55810299968289
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.40000000000000013,
+        "memory_kib": {
+          "VmRSS": 26820,
+          "VmHWM": 26820
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 26820,
+      "VmHWM": 26820
+    }
+  },
+  {
+    "c": "system",
+    "rust": "system",
+    "repeat": 0,
+    "initial_load_memory_kib": {
+      "VmRSS": 18164,
+      "VmHWM": 18164
+    },
+    "listener_ready_ms": 315.4632239993589,
+    "full_ready_ms": 588.4346329994514,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.01969600043594255,
+      "p95": 0.2197760004492011,
+      "p99": 0.8301340003527002,
+      "max": 1.0289519996149465
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.0334645001203171,
+      "p95": 0.24944200049503706,
+      "p99": 1.3647699997818563,
+      "max": 2.95357499999227
+    },
+    "startup_memory_kib": {
+      "VmRSS": 21168,
+      "VmHWM": 21168
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 16.699405000508705,
+          "p95": 19.96476100066502,
+          "p99": 19.96476100066502,
+          "max": 19.96476100066502
+        },
+        "dns_during_updates_ms": {
+          "count": 12,
+          "median": 9.65905599969119,
+          "p95": 16.330168000422418,
+          "p99": 16.330168000422418,
+          "max": 16.330168000422418
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.09999999999999998,
+        "memory_kib": {
+          "VmRSS": 21216,
+          "VmHWM": 21216
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 46.11759900035395,
+          "p95": 55.80878899945674,
+          "p99": 55.80878899945674,
+          "max": 55.80878899945674
+        },
+        "dns_during_updates_ms": {
+          "count": 12,
+          "median": 37.86367800012158,
+          "p95": 47.86072200022318,
+          "p99": 47.86072200022318,
+          "max": 47.86072200022318
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.36,
+        "memory_kib": {
+          "VmRSS": 22476,
+          "VmHWM": 22476
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 38.29361699990841,
+          "p95": 41.371501999492466,
+          "p99": 41.371501999492466,
+          "max": 41.371501999492466
+        },
+        "dns_during_updates_ms": {
+          "count": 12,
+          "median": 31.552100000226346,
+          "p95": 38.32044200044038,
+          "p99": 38.32044200044038,
+          "max": 38.32044200044038
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.36,
+        "memory_kib": {
+          "VmRSS": 22524,
+          "VmHWM": 22524
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 41.22640500008856,
+          "p95": 42.51780899994628,
+          "p99": 42.51780899994628,
+          "max": 42.51780899994628
+        },
+        "dns_during_updates_ms": {
+          "count": 17,
+          "median": 26.902753000285884,
+          "p95": 36.52797099948657,
+          "p99": 36.52797099948657,
+          "max": 36.52797099948657
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.3600000000000001,
+        "memory_kib": {
+          "VmRSS": 22576,
+          "VmHWM": 22576
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 22576,
+      "VmHWM": 22576
+    }
+  },
+  {
+    "c": "jemalloc",
+    "rust": "system",
+    "repeat": 0,
+    "initial_load_memory_kib": {
+      "VmRSS": 20372,
+      "VmHWM": 20372
+    },
+    "listener_ready_ms": 156.2973009995403,
+    "full_ready_ms": 391.8378849994042,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.12635400025828858,
+      "p95": 0.8135319994835299,
+      "p99": 1.6288790002363385,
+      "max": 1.9845910001095035
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.1383025000905036,
+      "p95": 1.0177389995078556,
+      "p99": 2.184787999794935,
+      "max": 2.4297910003951984
+    },
+    "startup_memory_kib": {
+      "VmRSS": 25516,
+      "VmHWM": 25516
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 17.093618999751925,
+          "p95": 19.914646999495744,
+          "p99": 19.914646999495744,
+          "max": 19.914646999495744
+        },
+        "dns_during_updates_ms": {
+          "count": 17,
+          "median": 5.450040000141598,
+          "p95": 10.055265000119107,
+          "p99": 10.055265000119107,
+          "max": 10.055265000119107
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.09999999999999998,
+        "memory_kib": {
+          "VmRSS": 26044,
+          "VmHWM": 26044
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 41.53924199999892,
+          "p95": 52.88403299982747,
+          "p99": 52.88403299982747,
+          "max": 52.88403299982747
+        },
+        "dns_during_updates_ms": {
+          "count": 17,
+          "median": 23.532562000582402,
+          "p95": 41.97438199935277,
+          "p99": 41.97438199935277,
+          "max": 41.97438199935277
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.33,
+        "memory_kib": {
+          "VmRSS": 29660,
+          "VmHWM": 29660
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 33.81007400003,
+          "p95": 46.89240300012898,
+          "p99": 46.89240300012898,
+          "max": 46.89240300012898
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 26.8685370001549,
+          "p95": 41.4252780001334,
+          "p99": 41.4252780001334,
+          "max": 41.4252780001334
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.32000000000000006,
+        "memory_kib": {
+          "VmRSS": 30412,
+          "VmHWM": 30412
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 33.67062300003454,
+          "p95": 34.65298100036307,
+          "p99": 34.65298100036307,
+          "max": 34.65298100036307
+        },
+        "dns_during_updates_ms": {
+          "count": 16,
+          "median": 23.56866500031174,
+          "p95": 29.273306000504817,
+          "p99": 29.273306000504817,
+          "max": 29.273306000504817
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.2999999999999998,
+        "memory_kib": {
+          "VmRSS": 31512,
+          "VmHWM": 31512
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 31512,
+      "VmHWM": 31512
+    }
+  },
+  {
+    "c": "jemalloc",
+    "rust": "jemalloc",
+    "repeat": 0,
+    "initial_load_memory_kib": {
+      "VmRSS": 21944,
+      "VmHWM": 21944
+    },
+    "listener_ready_ms": 157.21042699988175,
+    "full_ready_ms": 343.61704399998416,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.10732549981185002,
+      "p95": 0.4875410004387959,
+      "p99": 1.465650000682217,
+      "max": 3.381576000720088
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.10001699956774246,
+      "p95": 0.4728149997390574,
+      "p99": 1.8611699997563846,
+      "max": 2.909503999944718
+    },
+    "startup_memory_kib": {
+      "VmRSS": 27012,
+      "VmHWM": 27012
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 11.41581999945629,
+          "p95": 15.330311999605328,
+          "p99": 15.330311999605328,
+          "max": 15.330311999605328
+        },
+        "dns_during_updates_ms": {
+          "count": 15,
+          "median": 2.9586249993371894,
+          "p95": 11.629845000243222,
+          "p99": 11.629845000243222,
+          "max": 11.629845000243222
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.08999999999999997,
+        "memory_kib": {
+          "VmRSS": 27424,
+          "VmHWM": 27424
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 36.64949100038939,
+          "p95": 41.790891000346164,
+          "p99": 41.790891000346164,
+          "max": 41.790891000346164
+        },
+        "dns_during_updates_ms": {
+          "count": 16,
+          "median": 23.73463849971813,
+          "p95": 38.65291200054344,
+          "p99": 38.65291200054344,
+          "max": 38.65291200054344
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.29000000000000004,
+        "memory_kib": {
+          "VmRSS": 31004,
+          "VmHWM": 31004
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 32.8719369999817,
+          "p95": 33.66711899980146,
+          "p99": 33.66711899980146,
+          "max": 33.66711899980146
+        },
+        "dns_during_updates_ms": {
+          "count": 15,
+          "median": 21.98530599980586,
+          "p95": 27.863867000633036,
+          "p99": 27.863867000633036,
+          "max": 27.863867000633036
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.25,
+        "memory_kib": {
+          "VmRSS": 31812,
+          "VmHWM": 31812
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 29.185129000325105,
+          "p95": 38.32410999984859,
+          "p99": 38.32410999984859,
+          "max": 38.32410999984859
+        },
+        "dns_during_updates_ms": {
+          "count": 14,
+          "median": 22.976253500019084,
+          "p95": 25.192262000018673,
+          "p99": 25.192262000018673,
+          "max": 25.192262000018673
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.2799999999999999,
+        "memory_kib": {
+          "VmRSS": 32664,
+          "VmHWM": 32664
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 32704,
+      "VmHWM": 32704
+    }
+  },
+  {
+    "c": "jemalloc",
+    "rust": "jemalloc",
+    "repeat": 1,
+    "initial_load_memory_kib": {
+      "VmRSS": 21672,
+      "VmHWM": 21672
+    },
+    "listener_ready_ms": 158.74488800000108,
+    "full_ready_ms": 336.0985179997442,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.10491550028746133,
+      "p95": 0.2800880001814221,
+      "p99": 1.4405270003408077,
+      "max": 2.454114000101981
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.10640550044627162,
+      "p95": 0.46679899969603866,
+      "p99": 2.242243000182498,
+      "max": 3.0005200005689403
+    },
+    "startup_memory_kib": {
+      "VmRSS": 26772,
+      "VmHWM": 26772
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 10.11825499972474,
+          "p95": 11.174477999702503,
+          "p99": 11.174477999702503,
+          "max": 11.174477999702503
+        },
+        "dns_during_updates_ms": {
+          "count": 14,
+          "median": 4.74350249987765,
+          "p95": 9.51108099980047,
+          "p99": 9.51108099980047,
+          "max": 9.51108099980047
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.07,
+        "memory_kib": {
+          "VmRSS": 27812,
+          "VmHWM": 27812
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 41.32825399938156,
+          "p95": 67.79657999959454,
+          "p99": 67.79657999959454,
+          "max": 67.79657999959454
+        },
+        "dns_during_updates_ms": {
+          "count": 15,
+          "median": 21.80854600010207,
+          "p95": 59.36231599935127,
+          "p99": 59.36231599935127,
+          "max": 59.36231599935127
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.32999999999999996,
+        "memory_kib": {
+          "VmRSS": 31312,
+          "VmHWM": 31312
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 32.2613079997609,
+          "p95": 38.504236999870045,
+          "p99": 38.504236999870045,
+          "max": 38.504236999870045
+        },
+        "dns_during_updates_ms": {
+          "count": 15,
+          "median": 24.242209000476578,
+          "p95": 32.109796999975515,
+          "p99": 32.109796999975515,
+          "max": 32.109796999975515
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.30000000000000004,
+        "memory_kib": {
+          "VmRSS": 31740,
+          "VmHWM": 31740
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 31.417031999808387,
+          "p95": 32.75534900058119,
+          "p99": 32.75534900058119,
+          "max": 32.75534900058119
+        },
+        "dns_during_updates_ms": {
+          "count": 16,
+          "median": 21.260179999899265,
+          "p95": 27.97893900060444,
+          "p99": 27.97893900060444,
+          "max": 27.97893900060444
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.28,
+        "memory_kib": {
+          "VmRSS": 32076,
+          "VmHWM": 32076
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 32128,
+      "VmHWM": 32128
+    }
+  },
+  {
+    "c": "system",
+    "rust": "jemalloc",
+    "repeat": 1,
+    "initial_load_memory_kib": {
+      "VmRSS": 19312,
+      "VmHWM": 19312
+    },
+    "listener_ready_ms": 175.11170000034326,
+    "full_ready_ms": 443.06876600057876,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.016745500033721328,
+      "p95": 0.046785000449744985,
+      "p99": 0.23228000009112293,
+      "max": 1.894834999802697
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.01747050009726081,
+      "p95": 0.19966600029874826,
+      "p99": 0.5660619999616756,
+      "max": 1.6074639997896156
+    },
+    "startup_memory_kib": {
+      "VmRSS": 23232,
+      "VmHWM": 23232
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 13.861549000466766,
+          "p95": 37.94079799990868,
+          "p99": 37.94079799990868,
+          "max": 37.94079799990868
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 5.795754000246234,
+          "p95": 32.91028300009202,
+          "p99": 32.91028300009202,
+          "max": 32.91028300009202
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.08999999999999997,
+        "memory_kib": {
+          "VmRSS": 24532,
+          "VmHWM": 24532
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 36.778101999516366,
+          "p95": 42.40501999993285,
+          "p99": 42.40501999993285,
+          "max": 42.40501999993285
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 29.513950000364275,
+          "p95": 34.14859700023953,
+          "p99": 34.14859700023953,
+          "max": 34.14859700023953
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.3,
+        "memory_kib": {
+          "VmRSS": 26080,
+          "VmHWM": 26080
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 37.02953300035006,
+          "p95": 40.11344599985023,
+          "p99": 40.11344599985023,
+          "max": 40.11344599985023
+        },
+        "dns_during_updates_ms": {
+          "count": 12,
+          "median": 31.1321530002715,
+          "p95": 34.09663499951421,
+          "p99": 34.09663499951421,
+          "max": 34.09663499951421
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.3400000000000001,
+        "memory_kib": {
+          "VmRSS": 26332,
+          "VmHWM": 26332
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 41.54473299968231,
+          "p95": 53.72407699996984,
+          "p99": 53.72407699996984,
+          "max": 53.72407699996984
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 31.81280299941136,
+          "p95": 43.273537999994005,
+          "p99": 43.273537999994005,
+          "max": 43.273537999994005
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.3599999999999999,
+        "memory_kib": {
+          "VmRSS": 26976,
+          "VmHWM": 26976
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 26984,
+      "VmHWM": 26984
+    }
+  },
+  {
+    "c": "jemalloc",
+    "rust": "system",
+    "repeat": 1,
+    "initial_load_memory_kib": {
+      "VmRSS": 20464,
+      "VmHWM": 20464
+    },
+    "listener_ready_ms": 208.1793329998618,
+    "full_ready_ms": 498.92069099951186,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.07284199955392978,
+      "p95": 0.17363799997838214,
+      "p99": 1.9851879997077049,
+      "max": 2.5988779998442624
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.07569499985038419,
+      "p95": 1.0101999996550148,
+      "p99": 1.657901999351452,
+      "max": 1.7588300006536883
+    },
+    "startup_memory_kib": {
+      "VmRSS": 25080,
+      "VmHWM": 25080
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 14.896783000040159,
+          "p95": 22.15949499986891,
+          "p99": 22.15949499986891,
+          "max": 22.15949499986891
+        },
+        "dns_during_updates_ms": {
+          "count": 15,
+          "median": 5.687216999831435,
+          "p95": 16.892749999897205,
+          "p99": 16.892749999897205,
+          "max": 16.892749999897205
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.09999999999999998,
+        "memory_kib": {
+          "VmRSS": 25720,
+          "VmHWM": 25720
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 44.95894000046974,
+          "p95": 55.319320000307926,
+          "p99": 55.319320000307926,
+          "max": 55.319320000307926
+        },
+        "dns_during_updates_ms": {
+          "count": 18,
+          "median": 17.741973500051245,
+          "p95": 52.009611000357836,
+          "p99": 52.009611000357836,
+          "max": 52.009611000357836
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.38,
+        "memory_kib": {
+          "VmRSS": 29716,
+          "VmHWM": 29716
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 44.614338999963365,
+          "p95": 65.7396639999206,
+          "p99": 65.7396639999206,
+          "max": 65.7396639999206
+        },
+        "dns_during_updates_ms": {
+          "count": 20,
+          "median": 16.506045999904018,
+          "p95": 54.94801999975607,
+          "p99": 54.94801999975607,
+          "max": 54.94801999975607
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.41000000000000003,
+        "memory_kib": {
+          "VmRSS": 30460,
+          "VmHWM": 30460
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 41.03765800027759,
+          "p95": 50.52704999980051,
+          "p99": 50.52704999980051,
+          "max": 50.52704999980051
+        },
+        "dns_during_updates_ms": {
+          "count": 17,
+          "median": 34.367866999673424,
+          "p95": 44.309661000625056,
+          "p99": 44.309661000625056,
+          "max": 44.309661000625056
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.3799999999999999,
+        "memory_kib": {
+          "VmRSS": 31020,
+          "VmHWM": 31020
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 31020,
+      "VmHWM": 31020
+    }
+  },
+  {
+    "c": "system",
+    "rust": "system",
+    "repeat": 1,
+    "initial_load_memory_kib": {
+      "VmRSS": 18292,
+      "VmHWM": 18292
+    },
+    "listener_ready_ms": 261.0272010006156,
+    "full_ready_ms": 601.1572350007555,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.07625900025232113,
+      "p95": 0.7384840000668191,
+      "p99": 2.3237300001710537,
+      "max": 2.3314669997489545
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.07527949992436334,
+      "p95": 0.7700980004301528,
+      "p99": 2.330198999516142,
+      "max": 2.558580999902915
+    },
+    "startup_memory_kib": {
+      "VmRSS": 21100,
+      "VmHWM": 21148
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 16.72743599920068,
+          "p95": 20.57074599997577,
+          "p99": 20.57074599997577,
+          "max": 20.57074599997577
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 8.618925000519084,
+          "p95": 18.99733499976719,
+          "p99": 18.99733499976719,
+          "max": 18.99733499976719
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.10999999999999999,
+        "memory_kib": {
+          "VmRSS": 21296,
+          "VmHWM": 21452
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 48.31107200061524,
+          "p95": 57.464447000711516,
+          "p99": 57.464447000711516,
+          "max": 57.464447000711516
+        },
+        "dns_during_updates_ms": {
+          "count": 14,
+          "median": 36.22754400066697,
+          "p95": 49.41033200066158,
+          "p99": 49.41033200066158,
+          "max": 49.41033200066158
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.4,
+        "memory_kib": {
+          "VmRSS": 22800,
+          "VmHWM": 22800
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 41.97173400007159,
+          "p95": 46.19380999974965,
+          "p99": 46.19380999974965,
+          "max": 46.19380999974965
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 38.1093369996961,
+          "p95": 46.72909599958075,
+          "p99": 46.72909599958075,
+          "max": 46.72909599958075
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.4,
+        "memory_kib": {
+          "VmRSS": 22948,
+          "VmHWM": 22948
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 48.049543000161066,
+          "p95": 79.21303600051033,
+          "p99": 79.21303600051033,
+          "max": 79.21303600051033
+        },
+        "dns_during_updates_ms": {
+          "count": 16,
+          "median": 38.557344500532054,
+          "p95": 57.256754000263754,
+          "p99": 57.256754000263754,
+          "max": 57.256754000263754
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.45999999999999996,
+        "memory_kib": {
+          "VmRSS": 23208,
+          "VmHWM": 23208
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 23208,
+      "VmHWM": 23208
+    }
+  },
+  {
+    "c": "system",
+    "rust": "jemalloc",
+    "repeat": 2,
+    "initial_load_memory_kib": {
+      "VmRSS": 19480,
+      "VmHWM": 19480
+    },
+    "listener_ready_ms": 336.6856340007871,
+    "full_ready_ms": 559.7339330006434,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.1005660001283104,
+      "p95": 0.31266100086213555,
+      "p99": 1.1159599998791236,
+      "max": 1.2256749996595317
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.0849464995553717,
+      "p95": 0.36210700000083307,
+      "p99": 0.785569000072428,
+      "max": 2.473837999787065
+    },
+    "startup_memory_kib": {
+      "VmRSS": 23404,
+      "VmHWM": 23404
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 10.705816999688977,
+          "p95": 12.368607000098564,
+          "p99": 12.368607000098564,
+          "max": 12.368607000098564
+        },
+        "dns_during_updates_ms": {
+          "count": 14,
+          "median": 3.888652499881573,
+          "p95": 12.340226999185688,
+          "p99": 12.340226999185688,
+          "max": 12.340226999185688
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.07999999999999996,
+        "memory_kib": {
+          "VmRSS": 24288,
+          "VmHWM": 24288
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 34.77734799980681,
+          "p95": 41.95683800026018,
+          "p99": 41.95683800026018,
+          "max": 41.95683800026018
+        },
+        "dns_during_updates_ms": {
+          "count": 12,
+          "median": 25.873333999697934,
+          "p95": 36.38592900006188,
+          "p99": 36.38592900006188,
+          "max": 36.38592900006188
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.27999999999999997,
+        "memory_kib": {
+          "VmRSS": 26108,
+          "VmHWM": 26108
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 33.0776529999639,
+          "p95": 44.59884100015188,
+          "p99": 44.59884100015188,
+          "max": 44.59884100015188
+        },
+        "dns_during_updates_ms": {
+          "count": 14,
+          "median": 24.709473999791953,
+          "p95": 32.088375999592245,
+          "p99": 32.088375999592245,
+          "max": 32.088375999592245
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.28,
+        "memory_kib": {
+          "VmRSS": 26596,
+          "VmHWM": 26596
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 35.41283499998826,
+          "p95": 42.84830599954148,
+          "p99": 42.84830599954148,
+          "max": 42.84830599954148
+        },
+        "dns_during_updates_ms": {
+          "count": 16,
+          "median": 25.577584500297235,
+          "p95": 36.00759100027062,
+          "p99": 36.00759100027062,
+          "max": 36.00759100027062
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.32000000000000006,
+        "memory_kib": {
+          "VmRSS": 27696,
+          "VmHWM": 27696
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 27676,
+      "VmHWM": 27676
+    }
+  },
+  {
+    "c": "jemalloc",
+    "rust": "system",
+    "repeat": 2,
+    "initial_load_memory_kib": {
+      "VmRSS": 20336,
+      "VmHWM": 20336
+    },
+    "listener_ready_ms": 279.8722750003435,
+    "full_ready_ms": 540.8354549999785,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.10302800001227297,
+      "p95": 0.8495740003127139,
+      "p99": 2.484696999999869,
+      "max": 4.199443000288738
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.09921150012814905,
+      "p95": 0.9545079992676619,
+      "p99": 1.9209130005037878,
+      "max": 2.8913810001540696
+    },
+    "startup_memory_kib": {
+      "VmRSS": 25652,
+      "VmHWM": 25652
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 18.50600900070276,
+          "p95": 20.839378000346187,
+          "p99": 20.839378000346187,
+          "max": 20.839378000346187
+        },
+        "dns_during_updates_ms": {
+          "count": 14,
+          "median": 9.019740999974601,
+          "p95": 17.056120000233932,
+          "p99": 17.056120000233932,
+          "max": 17.056120000233932
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.10999999999999999,
+        "memory_kib": {
+          "VmRSS": 26312,
+          "VmHWM": 26312
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 46.4080699994156,
+          "p95": 79.70872000078089,
+          "p99": 79.70872000078089,
+          "max": 79.70872000078089
+        },
+        "dns_during_updates_ms": {
+          "count": 11,
+          "median": 37.17826200045238,
+          "p95": 74.31707300020207,
+          "p99": 74.31707300020207,
+          "max": 74.31707300020207
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.39,
+        "memory_kib": {
+          "VmRSS": 29688,
+          "VmHWM": 29688
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 38.63638699931471,
+          "p95": 51.522153000405524,
+          "p99": 51.522153000405524,
+          "max": 51.522153000405524
+        },
+        "dns_during_updates_ms": {
+          "count": 17,
+          "median": 28.06968499953655,
+          "p95": 45.24704899995413,
+          "p99": 45.24704899995413,
+          "max": 45.24704899995413
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.33999999999999997,
+        "memory_kib": {
+          "VmRSS": 30276,
+          "VmHWM": 30276
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 40.05216099994868,
+          "p95": 47.040924000611994,
+          "p99": 47.040924000611994,
+          "max": 47.040924000611994
+        },
+        "dns_during_updates_ms": {
+          "count": 15,
+          "median": 31.759788999806915,
+          "p95": 42.56050399999367,
+          "p99": 42.56050399999367,
+          "max": 42.56050399999367
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.3600000000000001,
+        "memory_kib": {
+          "VmRSS": 30928,
+          "VmHWM": 30928
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 30936,
+      "VmHWM": 30936
+    }
+  },
+  {
+    "c": "system",
+    "rust": "system",
+    "repeat": 2,
+    "initial_load_memory_kib": {
+      "VmRSS": 18228,
+      "VmHWM": 18228
+    },
+    "listener_ready_ms": 256.46083999981784,
+    "full_ready_ms": 542.8264900001523,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.1050779997058271,
+      "p95": 0.5032110002503032,
+      "p99": 2.2972619999563904,
+      "max": 3.82096800058207
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.12644300022657262,
+      "p95": 0.936357999307802,
+      "p99": 1.9289110005047405,
+      "max": 14.308439000160433
+    },
+    "startup_memory_kib": {
+      "VmRSS": 21204,
+      "VmHWM": 21204
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 16.261900999779755,
+          "p95": 20.041842999489745,
+          "p99": 20.041842999489745,
+          "max": 20.041842999489745
+        },
+        "dns_during_updates_ms": {
+          "count": 18,
+          "median": 3.9091865000955295,
+          "p95": 11.841409000226122,
+          "p99": 11.841409000226122,
+          "max": 11.841409000226122
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.10000000000000003,
+        "memory_kib": {
+          "VmRSS": 21236,
+          "VmHWM": 21292
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 40.71549699983734,
+          "p95": 47.626302000026044,
+          "p99": 47.626302000026044,
+          "max": 47.626302000026044
+        },
+        "dns_during_updates_ms": {
+          "count": 11,
+          "median": 30.25755799990293,
+          "p95": 42.27698700015026,
+          "p99": 42.27698700015026,
+          "max": 42.27698700015026
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.29999999999999993,
+        "memory_kib": {
+          "VmRSS": 22536,
+          "VmHWM": 22536
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 32.735472999775084,
+          "p95": 53.1057480002346,
+          "p99": 53.1057480002346,
+          "max": 53.1057480002346
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 27.812817000267387,
+          "p95": 38.60162399996625,
+          "p99": 38.60162399996625,
+          "max": 38.60162399996625
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.32999999999999996,
+        "memory_kib": {
+          "VmRSS": 22692,
+          "VmHWM": 22732
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 38.54676399987511,
+          "p95": 91.49490700019669,
+          "p99": 91.49490700019669,
+          "max": 91.49490700019669
+        },
+        "dns_during_updates_ms": {
+          "count": 15,
+          "median": 29.050386000562867,
+          "p95": 41.43323099924601,
+          "p99": 41.43323099924601,
+          "max": 41.43323099924601
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.40000000000000013,
+        "memory_kib": {
+          "VmRSS": 22716,
+          "VmHWM": 22816
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 22716,
+      "VmHWM": 22816
+    }
+  },
+  {
+    "c": "jemalloc",
+    "rust": "jemalloc",
+    "repeat": 2,
+    "initial_load_memory_kib": {
+      "VmRSS": 21692,
+      "VmHWM": 21692
+    },
+    "listener_ready_ms": 207.43274100004783,
+    "full_ready_ms": 459.0498769994156,
+    "sources_verified": 11,
+    "idle_dns_ms": {
+      "count": 200,
+      "median": 0.09213650037054322,
+      "p95": 0.3862670000671642,
+      "p99": 2.9886279999118415,
+      "max": 3.4631850003279396
+    },
+    "idle_gfw_hit_ms": {
+      "count": 200,
+      "median": 0.09470250006415881,
+      "p95": 0.2069570000458043,
+      "p99": 1.6564870002184762,
+      "max": 2.207741000347596
+    },
+    "startup_memory_kib": {
+      "VmRSS": 26436,
+      "VmHWM": 26436
+    },
+    "scenarios": {
+      "unchanged": {
+        "update_ms": {
+          "count": 5,
+          "median": 12.389464000079897,
+          "p95": 19.04935699985799,
+          "p99": 19.04935699985799,
+          "max": 19.04935699985799
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 6.026906999977655,
+          "p95": 17.03157599968108,
+          "p99": 17.03157599968108,
+          "max": 17.03157599968108
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.10000000000000003,
+        "memory_kib": {
+          "VmRSS": 27784,
+          "VmHWM": 27784
+        }
+      },
+      "add_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 33.739939000042796,
+          "p95": 55.75146699993638,
+          "p99": 55.75146699993638,
+          "max": 55.75146699993638
+        },
+        "dns_during_updates_ms": {
+          "count": 14,
+          "median": 25.10322099988116,
+          "p95": 45.17986700011534,
+          "p99": 45.17986700011534,
+          "max": 45.17986700011534
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.31,
+        "memory_kib": {
+          "VmRSS": 31248,
+          "VmHWM": 31248
+        }
+      },
+      "delete_100": {
+        "update_ms": {
+          "count": 5,
+          "median": 34.72340099961002,
+          "p95": 35.45886799929576,
+          "p99": 35.45886799929576,
+          "max": 35.45886799929576
+        },
+        "dns_during_updates_ms": {
+          "count": 13,
+          "median": 25.719067999489198,
+          "p95": 32.597757000075944,
+          "p99": 32.597757000075944,
+          "max": 32.597757000075944
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.31000000000000005,
+        "memory_kib": {
+          "VmRSS": 31696,
+          "VmHWM": 31696
+        }
+      },
+      "replace_half": {
+        "update_ms": {
+          "count": 5,
+          "median": 35.33864100063511,
+          "p95": 42.80383599962079,
+          "p99": 42.80383599962079,
+          "max": 42.80383599962079
+        },
+        "dns_during_updates_ms": {
+          "count": 16,
+          "median": 24.92503100029353,
+          "p95": 32.32819200002268,
+          "p99": 32.32819200002268,
+          "max": 32.32819200002268
+        },
+        "dns_failures": [],
+        "cpu_seconds_including_resets": 0.31999999999999984,
+        "memory_kib": {
+          "VmRSS": 32292,
+          "VmHWM": 32292
+        }
+      }
+    },
+    "final_memory_kib": {
+      "VmRSS": 32312,
+      "VmHWM": 32312
+    }
+  }
+]

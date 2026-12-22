@@ -1,0 +1,212 @@
+[
+  {
+    "allocator": "system",
+    "repeat": 0,
+    "load_ms": 56.76774400035356,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 55.297
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 0,
+    "load_ms": 79.73267700072029,
+    "peak_rss_kib": 12840,
+    "cpu_ms": 79.49499999999999
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 1,
+    "load_ms": 85.23064299970429,
+    "peak_rss_kib": 12832,
+    "cpu_ms": 84.58699999999999
+  },
+  {
+    "allocator": "system",
+    "repeat": 1,
+    "load_ms": 51.65666199991392,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 51.311
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 2,
+    "load_ms": 51.89496900038648,
+    "peak_rss_kib": 12828,
+    "cpu_ms": 49.318
+  },
+  {
+    "allocator": "system",
+    "repeat": 2,
+    "load_ms": 74.97154100019543,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 73.186
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 3,
+    "load_ms": 77.78915900053107,
+    "peak_rss_kib": 12856,
+    "cpu_ms": 77.485
+  },
+  {
+    "allocator": "system",
+    "repeat": 3,
+    "load_ms": 67.21577500047715,
+    "peak_rss_kib": 11060,
+    "cpu_ms": 66.637
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 4,
+    "load_ms": 111.86669599919696,
+    "peak_rss_kib": 12828,
+    "cpu_ms": 111.519
+  },
+  {
+    "allocator": "system",
+    "repeat": 4,
+    "load_ms": 77.3761270002069,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 77.00500000000001
+  },
+  {
+    "allocator": "system",
+    "repeat": 5,
+    "load_ms": 80.87729100043362,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 80.621
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 5,
+    "load_ms": 84.48419999967882,
+    "peak_rss_kib": 12840,
+    "cpu_ms": 82.981
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 6,
+    "load_ms": 85.83062600064295,
+    "peak_rss_kib": 12840,
+    "cpu_ms": 85.57999999999998
+  },
+  {
+    "allocator": "system",
+    "repeat": 6,
+    "load_ms": 72.76863499919273,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 71.397
+  },
+  {
+    "allocator": "system",
+    "repeat": 7,
+    "load_ms": 86.79130299969984,
+    "peak_rss_kib": 11004,
+    "cpu_ms": 85.393
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 7,
+    "load_ms": 66.110569000557,
+    "peak_rss_kib": 12840,
+    "cpu_ms": 65.553
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 8,
+    "load_ms": 91.99541500038322,
+    "peak_rss_kib": 12832,
+    "cpu_ms": 91.48599999999999
+  },
+  {
+    "allocator": "system",
+    "repeat": 8,
+    "load_ms": 113.65604799993889,
+    "peak_rss_kib": 11016,
+    "cpu_ms": 112.50399999999999
+  },
+  {
+    "allocator": "system",
+    "repeat": 9,
+    "load_ms": 77.27230399996188,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 75.107
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 9,
+    "load_ms": 95.57658199992147,
+    "peak_rss_kib": 12872,
+    "cpu_ms": 93.189
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 10,
+    "load_ms": 77.99725500080967,
+    "peak_rss_kib": 12840,
+    "cpu_ms": 77.702
+  },
+  {
+    "allocator": "system",
+    "repeat": 10,
+    "load_ms": 72.02878399948531,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 70.56199999999998
+  },
+  {
+    "allocator": "system",
+    "repeat": 11,
+    "load_ms": 69.4309410000642,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 67.518
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 11,
+    "load_ms": 85.3320120004355,
+    "peak_rss_kib": 12872,
+    "cpu_ms": 83.73700000000001
+  },
+  {
+    "allocator": "system",
+    "repeat": 12,
+    "load_ms": 72.19875400005549,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 71.78699999999999
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 12,
+    "load_ms": 92.64909800003807,
+    "peak_rss_kib": 12840,
+    "cpu_ms": 92.389
+  },
+  {
+    "allocator": "system",
+    "repeat": 13,
+    "load_ms": 56.90847899950313,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 56.573
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 13,
+    "load_ms": 66.75657800042245,
+    "peak_rss_kib": 12852,
+    "cpu_ms": 66.282
+  },
+  {
+    "allocator": "jemalloc",
+    "repeat": 14,
+    "load_ms": 64.44135500078119,
+    "peak_rss_kib": 12828,
+    "cpu_ms": 62.827999999999996
+  },
+  {
+    "allocator": "system",
+    "repeat": 14,
+    "load_ms": 55.21623799995723,
+    "peak_rss_kib": 11068,
+    "cpu_ms": 54.96699999999999
+  }
+]

@@ -7,6 +7,7 @@ edition = "2021"
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+tikv-jemallocator = { version = "0.6.1", optional = true, features = ["disable_initial_exec_tls"] }
 tempfile = "3.27.0"
 ctor = "0.4.3"
 bytes = "1.11.1"
@@ -37,6 +38,7 @@ pbkdf2 = { version = "0.12.2", features = ["simple"] }
 rand_core = { version = "0.6", features = ["std"] }
 
 [features]
+jemalloc = ["dep:tikv-jemallocator"]
 build-release = []
 https = ["tokio-rustls", "rustls-pemfile"]
 default = ["https"]

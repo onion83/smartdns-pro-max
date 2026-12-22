@@ -367,7 +367,7 @@ build-curl:
 	$(CC) -DTEST $(CFLAGS) -c $< -o $@
 
 $(BIN) : $(MAIN_OBJ) $(SMARTDNS_LIB)
-	$(CC) $^ -o $@ $(LDFLAGS)
+	$(CC) $(MAIN_OBJ) $(SMARTDNS_LIB) -o $@ $(LDFLAGS)
 
 $(SMARTDNS_TEST_LIB): $(TEST_OBJS)
 	$(AR) rcs $@ $^
@@ -383,10 +383,26 @@ clang-tidy:
 	clang-tidy -p=. $(LINT_OBJS:.o=.c) -- $(CFLAGS)
 
 clean:
-	$(RM) $(OBJS) $(BIN) $(SMARTDNS_LIB) $(MAIN_OBJ) $(SMARTDNS_TEST_LIB) $(TEST_OBJS)
+	$(RM) .allocator-* $(OBJS) $(BIN) $(SMARTDNS_LIB) $(MAIN_OBJ) $(SMARTDNS_TEST_LIB) $(TEST_OBJS)
 
 # lint specific files
 # make lint-files FILES="dns.c proxy.c"
 lint-files:
 	@echo "Specify FILES variable to lint specific files, e.g., make lint-files FILES='src/dns.c src/proxy.c'"
 	clang-tidy -p=. $(FILES) -- $(CFLAGS)
+
+# Optional experiment; default remains the platform allocator.
+ALLOCATOR ?= system
+ifeq ($(ALLOCATOR),jemalloc)
+  JEMALLOC_LIBS ?= -ljemalloc
+  override LDFLAGS += -Wl,--no-as-needed $(JEMALLOC_LIBS) -Wl,--as-needed
+else ifneq ($(ALLOCATOR),system)
+  $(error ALLOCATOR must be system or jemalloc)
+endif
+
+# Switching the allocator must relink even when source objects are unchanged.
+ALLOCATOR_STAMP := .allocator-$(ALLOCATOR)
+$(ALLOCATOR_STAMP):
+	$(RM) .allocator-*
+	touch $@
+$(BIN): $(ALLOCATOR_STAMP)

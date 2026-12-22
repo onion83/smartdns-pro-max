@@ -103,6 +103,13 @@ else
   SMARTDNS_BUILD_TYPE=
 endif
 
+RUST_ALLOCATOR ?= system
+ifeq ($(RUST_ALLOCATOR),jemalloc)
+  CARGO_BUILD_ARGS += --features jemalloc
+else ifneq ($(RUST_ALLOCATOR),system)
+  $(error RUST_ALLOCATOR must be system or jemalloc)
+endif
+
 .PHONY: all clean install test test-prepare $(BIN)
 
 all: $(BIN)

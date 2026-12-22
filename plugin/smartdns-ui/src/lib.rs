@@ -76,3 +76,8 @@ fn lib_deinit() {
     #[cfg(not(test))]
     lib_deinit_ops();
 }
+
+// Separate, prefixed Rust allocator. FFI allocations retain their owner.
+#[cfg(feature = "jemalloc")]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;

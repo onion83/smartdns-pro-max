@@ -27,3 +27,6 @@ build-static.sh
 
 # WebUI static export staged for Docker release build
 /www-out/
+
+# Local allocator build selection
+/src/.allocator-*

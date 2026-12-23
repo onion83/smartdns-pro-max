@@ -27,6 +27,7 @@ ARG TARGETARCH
 # Source code
 COPY Makefile /build/Makefile
 COPY src/ /build/src/
+COPY third_party/build_geosite.sh /build/third_party/build_geosite.sh
 COPY plugin/ /build/plugin/
 COPY systemd/ /build/systemd/
 COPY etc/ /build/etc/
@@ -35,9 +36,11 @@ COPY etc/ /build/etc/
 # Makefile auto-detects LOCAL_DEPS_PREFIX=/opt (set in main Makefile)
 # NO static/hybrid flags → dynamic linking with -lssl -lcrypto -lcurl
 # RPATH is auto-added by src/Makefile for runtime .so discovery
-RUN cd /build && \
+ENV LOCAL_GEOSITE_INSTALL=/opt/geosite
+RUN apk add --no-cache pcre2-dev pcre2-static git && \
+    cd /build && \
     echo "=== Building smartdns (dynamic ${TARGETARCH}) ===" && \
-    make clean && make WITH_UI=1 OPTIMIZE_SIZE=1 -j$(nproc) 2>&1 && \
+    make clean && make WITH_UI=1 WITH_GEOSITE_DB=1 GEOSITE_LINK=dynamic OPTIMIZE_SIZE=1 -j$(nproc) 2>&1 && \
     echo "=== Done ==="
 
 # Verify outputs
@@ -64,7 +67,7 @@ RUN cd /opt/openssl/lib && \
 # --- Runtime image ---
 # Copy dynamic libraries from builder, install only runtime deps (no -dev)
 FROM alpine:3.24
-RUN apk add --no-cache ca-certificates binutils bind-tools
+RUN apk add --no-cache ca-certificates binutils bind-tools libgcc
 # Copy OpenSSL and curl shared libraries from builder (using .runtime symlinks)
 COPY --from=builder /opt/openssl/lib/libssl.so.runtime /usr/lib/libssl.so
 COPY --from=builder /opt/openssl/lib/libcrypto.so.runtime /usr/lib/libcrypto.so
@@ -96,6 +99,8 @@ RUN SONAME_SSL=$(readelf -d /usr/lib/libssl.so 2>/dev/null | grep SONAME | awk '
         echo "WARNING: could not determine CURL SONAME"; \
     fi
 COPY --from=builder /build/src/smartdns /usr/sbin/smartdns
+COPY --from=builder /opt/geosite/lib/libgeosite.so /usr/lib/libgeosite.so
+COPY --from=builder /opt/geosite/share/licenses/libgeosite/LICENSE /usr/share/licenses/libgeosite/LICENSE
 COPY --from=builder /build/plugin/smartdns-ui/target/smartdns_ui.so /usr/lib/smartdns/smartdns_ui.so
 
 # Copy openssl and curl binaries from builder for debugging

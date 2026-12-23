@@ -19,6 +19,12 @@ SMARTDNS_SRC_DIR=../src
 BIN=test.bin
 STARTUP_PLUGIN=target/startup-plugin.so
 SMARTDNS_TEST_LIB=$(SMARTDNS_SRC_DIR)/libsmartdns-test.a
+GEOSITE_LINK ?= static
+ifeq ($(GEOSITE_LINK),static)
+GEOSITE_INSTALL := $(if $(LOCAL_GEOSITE_INSTALL),$(LOCAL_GEOSITE_INSTALL),../third_party/geosite/install)
+GEOSITE_TEST_LIB := $(GEOSITE_INSTALL)/lib/libgeosite.a
+PCRE2_STATIC := $(shell $(CC) -print-file-name=libpcre2-8.a)
+endif
 
 CXXFLAGS += -g
 CXXFLAGS += -DTEST
@@ -64,8 +70,13 @@ LDFLAGS += $(EXTRA_LDFLAGS)
 
 all: $(BIN)
 
-$(BIN) : $(OBJS) $(SMARTDNS_TEST_LIB) | $(STARTUP_PLUGIN)
-	$(CC) $^  -o $@ $(LDFLAGS)
+$(BIN) : $(OBJS) $(SMARTDNS_TEST_LIB) $(GEOSITE_TEST_LIB) | $(STARTUP_PLUGIN)
+	$(CC) $^ $(if $(GEOSITE_TEST_LIB),$(PCRE2_STATIC)) -o $@ $(LDFLAGS)
+
+ifeq ($(GEOSITE_LINK),static)
+$(GEOSITE_TEST_LIB):
+	sh ../third_party/build_geosite.sh static
+endif
 
 $(STARTUP_PLUGIN): cases/fixtures/startup-plugin.c
 	mkdir -p $(@D)
@@ -75,8 +86,11 @@ test: $(BIN)
 	./$(BIN)
 
 $(SMARTDNS_TEST_LIB): 
-	$(MAKE) DEBUG=1 WITH_ZLIB=$(WITH_ZLIB) -C $(SMARTDNS_SRC_DIR) libsmartdns-test.a
+	$(MAKE) DEBUG=1 WITH_ZLIB=$(WITH_ZLIB) GEOSITE_LINK=$(GEOSITE_LINK) -C $(SMARTDNS_SRC_DIR) libsmartdns-test.a
 
 clean:
 	$(RM) $(OBJS) $(BIN) $(STARTUP_PLUGIN)
 	$(MAKE) -C $(SMARTDNS_SRC_DIR) clean
+
+CXXFLAGS += -MMD -MP
+-include $(TEST_OBJECTS:.o=.d)

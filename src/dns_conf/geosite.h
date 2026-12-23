@@ -165,6 +165,12 @@ int geosite_download_url_files_sync_force(void);
  * Returns 0 on success, -1 if not found or not a URL source. */
 int geosite_download_single_url_file_sync(const char *name, int force);
 
+int _config_geosite_db(void *data, int argc, char *argv[]);
+int geosite_db_start(void);
+void geosite_db_tick(void);
+void geosite_db_live_start(void);
+void geosite_db_shutdown(void);
+
 int geosite_validate_file(const char *path, int allow_empty);
 int geosite_replace_file(const char *name, const char *candidate, int allow_empty);
 /* Copy and clear the most recent commit error. */

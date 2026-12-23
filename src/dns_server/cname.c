@@ -205,6 +205,8 @@ int _dns_server_process_cname_pre(struct dns_request *request)
 	memcpy(&domain_rule, &request->domain_rule, sizeof(domain_rule));
 	memset(&request->domain_rule, 0, sizeof(request->domain_rule));
 	_dns_server_get_domain_rule_by_domain(request, cname->cname, 0);
+	if (request->domain_rule.match_error)
+		return -1;
 	request->domain_rule.rules[DOMAIN_RULE_CNAME] = domain_rule.rules[DOMAIN_RULE_CNAME];
 	request->domain_rule.is_sub_rule[DOMAIN_RULE_CNAME] = domain_rule.is_sub_rule[DOMAIN_RULE_CNAME];
 
@@ -239,7 +241,8 @@ int _dns_server_process_cname(struct dns_request *request)
 	/* get domain rule flag */
 	rule_flag = _dns_server_get_dns_rule(request, DOMAIN_RULE_FLAGS);
 	if (rule_flag != NULL) {
-		if (rule_flag->flags & DOMAIN_FLAG_CNAME_IGN) {
+		if ((request->domain_rule.flags_resolved ? request->domain_rule.flags : rule_flag->flags) &
+			DOMAIN_FLAG_CNAME_IGN) {
 			rule_trace_add(request, "action", "cname-ignore", 0, "cname '-': cname rule skipped");
 			return 0;
 		}

@@ -156,7 +156,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config git perl wget ca-certificates \
-            zlib1g-dev libzstd-dev libbrotli-dev clang libclang-dev file
+            zlib1g-dev libzstd-dev libbrotli-dev libpcre2-dev clang libclang-dev file
           # zlib1g-dev/libzstd-dev/libbrotli-dev ship the static archives
           # that the /opt libcurl.a needs at link time; the workflow
           # links them with -Bstatic, so no runtime copies are needed.
@@ -166,7 +166,7 @@ jobs:
         run: |
           apk add --no-cache \
             build-base linux-headers musl-dev zlib-dev zlib-static \
-            zstd-dev zstd-static brotli-dev brotli-static \
+            zstd-dev zstd-static brotli-dev brotli-static pcre2-dev pcre2-static \
             pkgconf git ca-certificates perl wget bash tzdata tar xz \
             llvm-dev clang clang-dev file github-cli
           # GNU tar (shadowing busybox tar) is required by
@@ -308,34 +308,39 @@ jobs:
           echo "PKG_PLAIN_BASE=${PKG_PLAIN%.tar.gz}" >> "$GITHUB_ENV"
           echo "PKG_UI_BASE=${PKG_UI%.tar.gz}" >> "$GITHUB_ENV"
           test -f www-out/index.html
+          sh third_party/build_geosite.sh static
+          GEOSITE_LICENSE=third_party/geosite/install/share/licenses/libgeosite/LICENSE
+          test -f "$GEOSITE_LICENSE"
           check_needed() {
             # The /opt dependencies are static-only builds, so the
             # binary must not NEED any ssl/crypto/curl/z/compression
             # shared lib; only libc/libgcc_s/libm may stay dynamic
             # (dlopen plugins). Check readelf's NEEDED list, not ldd
             # (which also shows transitive entries).
-            if readelf -d "$1" | grep -E "NEEDED.*(libssl|libcrypto|libcurl|libz\.|libzstd|libbrotli)"; then
-              echo "ERROR: binary still depends on a dynamic ssl/curl/z library" >&2
+            if readelf -d "$1" | grep -E "NEEDED.*(libssl|libcrypto|libcurl|libz\.|libzstd|libbrotli|libpcre2|libgeosite)"; then
+              echo "ERROR: binary still depends on a dynamic ssl/curl/z/pcre2/geosite library" >&2
               exit 1
             fi
           }
           # ---- plain: no UI plugin, no www ----
           make clean || true
-          make WITH_UI=0 OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
+          make WITH_UI=0 WITH_GEOSITE_DB=1 GEOSITE_LINK=static OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
           file src/smartdns
           ldd src/smartdns || true
           check_needed src/smartdns
           mkdir -p stage-plain/smartdns
           cp src/smartdns stage-plain/smartdns/
+          cp "$GEOSITE_LICENSE" stage-plain/smartdns/LICENSE-libgeosite
           (cd stage-plain && tar -cf - smartdns | gzip -9 > "../${PKG_PLAIN}")
           # ---- ui: plugin + www (www copied from the www job) ----
           make clean || true
-          make WITH_UI=1 OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
+          make WITH_UI=1 WITH_GEOSITE_DB=1 GEOSITE_LINK=static OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
           file src/smartdns plugin/smartdns-ui/target/smartdns_ui.so
           ldd src/smartdns || true
           check_needed src/smartdns
           mkdir -p stage-ui/smartdns/www
           cp src/smartdns plugin/smartdns-ui/target/smartdns_ui.so stage-ui/smartdns/
+          cp "$GEOSITE_LICENSE" stage-ui/smartdns/LICENSE-libgeosite
           cp -r www-out/. stage-ui/smartdns/www/
           test -f stage-ui/smartdns/www/index.html
           cp -r examples/conf stage-ui/smartdns/conf
@@ -375,7 +380,7 @@ jobs:
           cat > inside-build.sh <<'EOS'
           apk add --no-cache \
             build-base linux-headers musl-dev zlib-dev zlib-static \
-            zstd-dev zstd-static brotli-dev brotli-static \
+            zstd-dev zstd-static brotli-dev brotli-static pcre2-dev pcre2-static \
             pkgconf git ca-certificates perl wget curl bash tzdata \
             llvm-dev clang clang-dev file
           git config --global --add safe.directory /work
@@ -441,25 +446,30 @@ jobs:
             (cd deps-cache && sha256sum deps.tar > deps.tar.sha256)
           fi
           check_needed() {
-            if readelf -d "$1" | grep -E "NEEDED.*(libssl|libcrypto|libcurl|libz\.|libzstd|libbrotli)"; then
-              echo "ERROR: binary still depends on a dynamic ssl/curl/z library" >&2
+            if readelf -d "$1" | grep -E "NEEDED.*(libssl|libcrypto|libcurl|libz\.|libzstd|libbrotli|libpcre2|libgeosite)"; then
+              echo "ERROR: binary still depends on a dynamic ssl/curl/z/pcre2/geosite library" >&2
               exit 1
             fi
           }
           test -f www-out/index.html
+          sh third_party/build_geosite.sh static
+          GEOSITE_LICENSE=third_party/geosite/install/share/licenses/libgeosite/LICENSE
+          test -f "$GEOSITE_LICENSE"
           make clean || true
-          make WITH_UI=0 OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
+          make WITH_UI=0 WITH_GEOSITE_DB=1 GEOSITE_LINK=static OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
           file src/smartdns
           check_needed src/smartdns
           mkdir -p stage-plain/smartdns
           cp src/smartdns stage-plain/smartdns/
+          cp "$GEOSITE_LICENSE" stage-plain/smartdns/LICENSE-libgeosite
           (cd stage-plain && tar -cf - smartdns | gzip -9 > "../${PKG_PLAIN}")
           make clean || true
-          make WITH_UI=1 OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
+          make WITH_UI=1 WITH_GEOSITE_DB=1 GEOSITE_LINK=static OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
           file src/smartdns plugin/smartdns-ui/target/smartdns_ui.so
           check_needed src/smartdns
           mkdir -p stage-ui/smartdns/www
           cp src/smartdns plugin/smartdns-ui/target/smartdns_ui.so stage-ui/smartdns/
+          cp "$GEOSITE_LICENSE" stage-ui/smartdns/LICENSE-libgeosite
           cp -r www-out/. stage-ui/smartdns/www/
           test -f stage-ui/smartdns/www/index.html
           cp -r examples/conf stage-ui/smartdns/conf

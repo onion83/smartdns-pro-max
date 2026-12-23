@@ -784,6 +784,7 @@ static int _smartdns_run(void)
 
 static void _smartdns_exit(void)
 {
+	geosite_db_shutdown();
 	_smartdns_plugin_exit();
 	/* Stop cache timers first so no expiry callback runs while client/server are being freed. */
 	dns_timer_stop();

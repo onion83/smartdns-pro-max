@@ -38,6 +38,7 @@ ARG TARGETARCH
 # Source code (examples/ provides the packaged default configuration)
 COPY Makefile /build/Makefile
 COPY src/ /build/src/
+COPY third_party/build_geosite.sh /build/third_party/build_geosite.sh
 COPY plugin/ /build/plugin/
 COPY systemd/ /build/systemd/
 COPY etc/ /build/etc/
@@ -50,10 +51,14 @@ RUN rm -rf /build/plugin/smartdns-ui/target
 # Build fully static binary + UI plugin
 # zstd-static/brotli-static needed for STATIC_DEPS linking (older builder-base
 # images may not include them; the current Dockerfile.builder-base has them)
-RUN apk add --no-cache zstd-static brotli-static && \
+ENV LOCAL_GEOSITE_INSTALL=/opt/geosite
+RUN apk add --no-cache zstd-static brotli-static pcre2-dev pcre2-static git && \
     cd /build && \
     echo "=== Building smartdns (static release ${TARGETARCH}) ===" && \
-    make clean && make WITH_UI=1 OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j$(nproc) 2>&1 && \
+    make clean && \
+    make WITH_UI=1 WITH_GEOSITE_DB=1 GEOSITE_LINK=static OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j$(nproc) 2>&1 && \
+    readelf -d src/smartdns > /build/dynamic-deps.txt && \
+    ! grep -E 'NEEDED.*(libgeosite|libpcre2)' /build/dynamic-deps.txt && \
     echo "=== Done ==="
 
 # Verify outputs
@@ -79,6 +84,7 @@ FROM alpine:3.24
 RUN apk add --no-cache ca-certificates libgcc
 
 COPY --from=builder /build/src/smartdns /usr/sbin/smartdns
+COPY --from=builder /opt/geosite/share/licenses/libgeosite/LICENSE /usr/share/licenses/libgeosite/LICENSE
 COPY --from=builder /build/plugin/smartdns-ui/target/smartdns_ui.so /usr/lib/smartdns/smartdns_ui.so
 
 # Default configuration: examples/conf/smartdns.conf as the main config,

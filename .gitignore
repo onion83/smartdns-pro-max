@@ -12,7 +12,11 @@ package/*.gz
 package/*.ipk
 target
 _nouse/
-third_party/
+/third_party/*
+!/third_party/build_geosite.sh
+!/third_party/LICENSE-libgeosite
+/src/libgeosite.so
+/src/.geosite-link-*
 
 # Local dev data and backups
 data/
@@ -30,3 +34,7 @@ build-static.sh
 
 # Local allocator build selection
 /src/.allocator-*
+
+# Compiler header dependencies
+*.d
+__pycache__/

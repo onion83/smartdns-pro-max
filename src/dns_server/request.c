@@ -24,13 +24,14 @@
 #include "ddr.h"
 #include "dns64.h"
 #include "dns_server.h"
-#include "rule_trace.h"
 #include "dualstack.h"
 #include "mdns.h"
 #include "neighbor.h"
 #include "ptr.h"
 #include "request_pending.h"
+#include "rule_trace.h"
 #include "rules.h"
+#include "smartdns/domain_match.h"
 #include "soa.h"
 
 #include "smartdns/dns_plugin.h"
@@ -190,6 +191,7 @@ static void _dns_server_delete_request(struct dns_request *request)
 		request->trace = NULL;
 	}
 
+	dns_match_release(request->match_runtime);
 	memset(request, 0, sizeof(*request));
 	free(request);
 	atomic_dec(&server.request_num);
@@ -862,6 +864,8 @@ struct dns_request *_dns_server_new_child_request(struct dns_request *request, c
 	child_request->qtype = qtype;
 	child_request->qclass = request->qclass;
 	child_request->conf = request->conf;
+    child_request->match_runtime = dns_match_retain(request->match_runtime);
+    child_request->match_runtime_pinned = request->match_runtime_pinned;
 	child_request->no_ip_rule_cname = request->no_ip_rule_cname;
 
 	if (request->has_ecs) {
@@ -1260,8 +1264,15 @@ int _dns_server_setup_request_conf_pre(struct dns_request *request)
 	}
 
 	request->conf = rule_group;
+	if (!request->match_runtime_pinned) {
+		request->match_runtime = dns_match_acquire();
+		request->match_runtime_pinned = 1;
+	}
 	memset(&domain_rule, 0, sizeof(domain_rule));
-	_dns_server_get_domain_rule_by_domain_ext(rule_group, &domain_rule, DOMAIN_RULE_GROUP, request->domain, 1);
+	_dns_server_get_domain_rule_by_domain_ext(rule_group, request->match_runtime, &domain_rule, DOMAIN_RULE_GROUP,
+											  request->domain, 1);
+	if (domain_rule.match_error)
+		return -1;
 	if (domain_rule.rules[DOMAIN_RULE_GROUP] == NULL) {
 		return 0;
 	}

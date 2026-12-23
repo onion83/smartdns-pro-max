@@ -17,19 +17,21 @@
  */
 
 #include "domain_rule.h"
-#include "geosite.h"
+#include "../dns_server/rules.h"
 #include "address.h"
 #include "cname.h"
 #include "dns_conf_group.h"
+#include "geosite.h"
 #include "https_record.h"
 #include "ipset.h"
 #include "nameserver.h"
 #include "nftset.h"
 #include "server_group.h"
 #include "set_file.h"
+#include "smartdns/dns_cache.h"
+#include "smartdns/domain_match.h"
 #include "smartdns/lib/stringutil.h"
 #include "smartdns/util.h"
-#include "smartdns/dns_cache.h"
 #include "speed_check_mode.h"
 #include "txt_record.h"
 
@@ -640,6 +642,17 @@ static int _config_domain_rule_add_callback(const char *domain, void *priv)
 static int _config_setup_domain_key(const char *domain, char *domain_key, int domain_key_max_len, int *domain_key_len,
 									int *root_rule_only, int *sub_rule_only)
 {
+	int special = dns_match_key(domain, (unsigned char *)domain_key, domain_key_max_len);
+	if (special) {
+		if (special < 0)
+			return -1;
+		*domain_key_len = special;
+		if (root_rule_only)
+			*root_rule_only = 0;
+		if (sub_rule_only)
+			*sub_rule_only = 0;
+		return 0;
+	}
 	int tmp_root_rule_only = 0;
 	int tmp_sub_rule_only = 0;
 	int domain_len = 0;
@@ -1265,7 +1278,7 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 {
 	int opt = 0;
 	int optind_last = 0;
-	char domain[DNS_MAX_CONF_CNAME_LEN];
+	char domain[1100];
 	char *value = argv[1];
 	int rr_ttl = 0;
 	int rr_ttl_min = 0;
@@ -1274,8 +1287,7 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 	const char *group = NULL;
 	char group_name[DNS_MAX_CONF_CNAME_LEN];
 	int has_explicit_name = 0;
-
-
+	int group_pushed = 0;
 
 	/* clang-format off */
 	static struct option long_options[] = {
@@ -1322,7 +1334,7 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 		/* Save for reload on geosite data update */
 		geosite_save_domain_rule(value, argc, argv);
 	} else {
-		if (_get_domain(value, domain, DNS_MAX_CONF_CNAME_LEN, &value) != 0) {
+		if (_get_domain(value, domain, sizeof(domain), &value) != 0) {
 			tlog(TLOG_ERROR, "failed to parse domain '%s'", argv[1]);
 			goto errout;
 		}
@@ -1339,6 +1351,15 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 		}
 	}
 
+	if (dns_match_is_expression(domain)) {
+		/* The whole /selector/ token must be consumed; URLs are syntax errors. */
+		if (*value || dns_match_register(domain, domain, sizeof(domain))) {
+			tlog(TLOG_ERROR, "domain-rules: invalid selector syntax at %s:%d", conf_get_conf_file(),
+				 conf_get_current_lineno());
+			goto errout;
+		}
+	}
+
 	for (int i = 2; i < argc - 1; i++) {
 		if (strncmp(argv[i], "-g", sizeof("-g")) == 0 || strncmp(argv[i], "--group", sizeof("--group")) == 0 ||
 			strncmp(argv[i], "-group", sizeof("-group")) == 0) {
@@ -1349,7 +1370,13 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 	}
 
 	if (group != NULL) {
-		_config_current_group_push(group, NULL);
+		struct dns_conf_group *existing_group = _config_rule_group_get(group);
+		if (existing_group) {
+			if (!_config_push_temp_rule_group(existing_group))
+				goto errout;
+		} else if (_config_current_group_push(group, NULL))
+			goto errout;
+		group_pushed = 1;
 	}
 
 	/* process extra options */
@@ -1526,6 +1553,8 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 				goto errout;
 			}
 
+			if (group_pushed)
+				_config_current_group_pop();
 			return 0;
 		}
 		case 256: {
@@ -1592,19 +1621,17 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 		}
 	}
 
-	if (group != NULL) {
-		_config_current_group_pop();
-	}
-
 	/* Auto-generate name if not explicitly set */
 	if (!has_explicit_name) {
 		const char *auto_name = _get_domain_rule_auto_name();
 		_conf_domain_rule_name(domain, auto_name, 1);
 	}
 
+	if (group_pushed)
+		_config_current_group_pop();
 	return 0;
 errout:
-	if (group != NULL) {
+	if (group_pushed) {
 		_config_current_group_pop();
 	}
 	return -1;
@@ -1728,102 +1755,56 @@ static void _fill_dns_server_list(const char *group_name, struct domain_rule_che
 
 int dns_conf_check_domain_rule(const char *domain, struct domain_rule_check_result *result)
 {
-	struct dns_domain_rule *domain_rule = NULL;
-	struct dns_conf_group *conf_group = NULL;
-	char check_domain[DNS_MAX_CONF_CNAME_LEN];
-	char domain_key[DNS_MAX_CONF_CNAME_LEN] = {0};
-	int len = 0;
-	const char *p = NULL;
-
-	if (domain == NULL || result == NULL) {
+	if (!domain || !result)
 		return -1;
-	}
-
 	memset(result, 0, sizeof(*result));
-	safe_strncpy(result->domain, domain, DNS_MAX_CNAME_LEN);
-	safe_strncpy(result->rule_name, "PASS", DOMAIN_RULE_NAME_MAX_LEN);
-	safe_strncpy(result->group_name, "default", DNS_GROUP_NAME_LEN);
-	result->action = DOMAIN_ACTION_NONE;
+	safe_strncpy(result->domain, domain, sizeof(result->domain));
+	safe_strncpy(result->rule_name, "PASS", sizeof(result->rule_name));
+	safe_strncpy(result->group_name, "default", sizeof(result->group_name));
 	result->response_mode = dns_conf.default_response_mode;
-
-	/* Use default rule group for check-domain-rule command */
-	conf_group = dns_server_get_default_rule_group();
-	if (conf_group == NULL) {
+	struct dns_conf_group *conf = dns_server_get_default_rule_group();
+	if (!conf) {
 		_fill_dns_server_list("default", result);
 		return 0;
 	}
-
-	/* Try exact match and each parent suffix: www.qq.com -> qq.com */
-	safe_strncpy(check_domain, domain, sizeof(check_domain));
-
-	for (p = check_domain; p && *p;) {
-		if (_config_setup_domain_key(p, domain_key, sizeof(domain_key), &len, NULL, NULL) != 0) {
-			break;
-		}
-
-		domain_rule = art_search(&conf_group->domain_rule.tree, (unsigned char *)domain_key, len);
-		if (domain_rule != NULL) {
-			safe_strncpy(result->matched_pattern, p, DNS_MAX_CNAME_LEN);
-
-			/* Extract rule name */
-			if (DOMAIN_RULE_NAME < domain_rule->capacity && domain_rule->rules[DOMAIN_RULE_NAME] != NULL) {
-				struct dns_name_rule *name_rule = (struct dns_name_rule *)domain_rule->rules[DOMAIN_RULE_NAME];
-				if (name_rule->name != NULL) {
-					safe_strncpy(result->rule_name, name_rule->name, DOMAIN_RULE_NAME_MAX_LEN);
-				}
-			}
-
-			/* Get response mode from rule */
-			if (DOMAIN_RULE_RESPONSE_MODE < domain_rule->capacity && domain_rule->rules[DOMAIN_RULE_RESPONSE_MODE] != NULL) {
-				struct dns_response_mode_rule *rm = (struct dns_response_mode_rule *)domain_rule->rules[DOMAIN_RULE_RESPONSE_MODE];
-				result->response_mode = rm->mode;
-			}
-
-			/* Determine action: ADDRESS takes priority */
-			if (DOMAIN_RULE_ADDRESS_IPV4 < domain_rule->capacity && domain_rule->rules[DOMAIN_RULE_ADDRESS_IPV4] != NULL) {
-				result->action = DOMAIN_ACTION_ADDRESS;
-				return 0;
-			}
-			if (DOMAIN_RULE_ADDRESS_IPV6 < domain_rule->capacity && domain_rule->rules[DOMAIN_RULE_ADDRESS_IPV6] != NULL) {
-				result->action = DOMAIN_ACTION_ADDRESS;
-				return 0;
-			}
-
-			/* Check NAMESERVER / GROUP for NAMESERVER action */
-			const char *group = NULL;
-			if (DOMAIN_RULE_GROUP < domain_rule->capacity && domain_rule->rules[DOMAIN_RULE_GROUP] != NULL) {
-				struct dns_group_rule *gr = (struct dns_group_rule *)domain_rule->rules[DOMAIN_RULE_GROUP];
-				if (gr->group_name != NULL) {
-					group = gr->group_name;
-				}
-			}
-			if (group == NULL && DOMAIN_RULE_NAMESERVER < domain_rule->capacity &&
-				domain_rule->rules[DOMAIN_RULE_NAMESERVER] != NULL) {
-				struct dns_nameserver_rule *nr =
-					(struct dns_nameserver_rule *)domain_rule->rules[DOMAIN_RULE_NAMESERVER];
-				if (nr->group_name != NULL) {
-					group = nr->group_name;
-				}
-			}
-
-			if (group != NULL) {
-				result->action = DOMAIN_ACTION_NAMESERVER;
-				_fill_dns_server_list(group, result);
-				return 0;
-			}
-
-			/* Matched a rule but no action (e.g., flags-only rule), continue to parent */
-		}
-
-		/* Move to next parent domain */
-		p = strchr(p, '.');
-		if (p == NULL || *(++p) == '\0') {
-			break;
-		}
+	struct dns_match_runtime *runtime = dns_match_acquire();
+	struct dns_request_domain_rule rules = {0};
+	_dns_server_get_domain_rule_by_domain_ext(conf, runtime, &rules, DOMAIN_RULE_GROUP, domain, 0);
+	if (rules.match_error) {
+		dns_match_release(runtime);
+		return -1;
 	}
-
-	/* No match: fill default servers */
-	_fill_dns_server_list("default", result);
+	if (rules.rules[DOMAIN_RULE_GROUP]) {
+		struct dns_group_rule *g = (struct dns_group_rule *)rules.rules[DOMAIN_RULE_GROUP];
+		struct dns_conf_group *selected = dns_server_get_rule_group(g->group_name);
+		if (selected)
+			conf = selected;
+	}
+	memset(&rules, 0, sizeof(rules));
+	_dns_server_get_domain_rule_by_domain_ext(conf, runtime, &rules, -1, domain, 0);
+	if (rules.match_error) {
+		dns_match_release(runtime);
+		return -1;
+	}
+	if (rules.rules[DOMAIN_RULE_NAME]) {
+		struct dns_name_rule *name = (struct dns_name_rule *)rules.rules[DOMAIN_RULE_NAME];
+		if (name->name)
+			safe_strncpy(result->rule_name, name->name, sizeof(result->rule_name));
+	}
+	if (rules.rules[DOMAIN_RULE_RESPONSE_MODE])
+		result->response_mode = ((struct dns_response_mode_rule *)rules.rules[DOMAIN_RULE_RESPONSE_MODE])->mode;
+	if (rules.rules[DOMAIN_RULE_ADDRESS_IPV4] || rules.rules[DOMAIN_RULE_ADDRESS_IPV6]) {
+		result->action = DOMAIN_ACTION_ADDRESS;
+		safe_strncpy(result->matched_pattern, domain, sizeof(result->matched_pattern));
+	} else {
+		const char *upstream = "default";
+		if (rules.rules[DOMAIN_RULE_NAMESERVER]) {
+			upstream = ((struct dns_nameserver_rule *)rules.rules[DOMAIN_RULE_NAMESERVER])->group_name;
+			result->action = DOMAIN_ACTION_NAMESERVER;
+		}
+		_fill_dns_server_list(upstream, result);
+	}
+	dns_match_release(runtime);
 	return 0;
 }
 

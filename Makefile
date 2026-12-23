@@ -13,6 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+.DEFAULT_GOAL := all
 PKG_CONFIG := pkg-config
 DESTDIR :=
 PREFIX := /usr
@@ -34,6 +35,8 @@ USE_SYSTEM_LIBS ?= 0
 
 export LOCAL_DEPS_PREFIX
 export USE_SYSTEM_LIBS
+LOCAL_GEOSITE_INSTALL ?= $(CURDIR)/third_party/geosite/install
+export LOCAL_GEOSITE_INSTALL GEOSITE_COMMIT GEOSITE_SOURCE_DIR
 
 ifneq ($(strip $(DESTDIR)),)
 $(shell mkdir -p $(DESTDIR) -m 0755)
@@ -42,6 +45,29 @@ endif
 
 PLUGINS := 
 WITH_UI ?= 0
+WITH_GEOSITE_DB ?= auto
+GEOSITE_LINK ?= static
+ifneq ($(filter $(GEOSITE_LINK),static dynamic),$(GEOSITE_LINK))
+$(error GEOSITE_LINK must be static or dynamic)
+endif
+ifeq ($(WITH_GEOSITE_DB),auto)
+GEOSITE_ENABLED := $(shell $(PKG_CONFIG) --atleast-version=10.42 libpcre2-8 && echo 1 || echo 0)
+else
+GEOSITE_ENABLED := $(WITH_GEOSITE_DB)
+endif
+ifeq ($(GEOSITE_ENABLED),1)
+GEOSITE_TARGET := geosite-lib
+GEOSITE_SRC_MODE := $(GEOSITE_LINK)
+else
+GEOSITE_SRC_MODE := none
+endif
+.PHONY: geosite-lib
+geosite-lib:
+	sh third_party/build_geosite.sh $(GEOSITE_LINK)
+ifeq ($(GEOSITE_LINK),dynamic)
+	install -m755 $(LOCAL_GEOSITE_INSTALL)/lib/libgeosite.so src/libgeosite.so
+endif
+
 
 ifeq ($(WITH_UI), 1)
 PLUGINS += plugin/smartdns-ui
@@ -54,8 +80,8 @@ endef
 .PHONY: all clean install help SMARTDNS_BIN 
 all: SMARTDNS_BIN 
 
-SMARTDNS_BIN: $(SMARTDNS_SYSTEMD)
-	$(MAKE) $(MFLAGS) -C src all
+SMARTDNS_BIN: $(SMARTDNS_SYSTEMD) $(GEOSITE_TARGET)
+	$(MAKE) $(MFLAGS) -C src GEOSITE_LINK=$(GEOSITE_SRC_MODE) all
 	$(call PLUGINS_TARGETS, all)
 
 $(SMARTDNS_SYSTEMD): systemd/smartdns.service.in
@@ -66,6 +92,8 @@ $(SMARTDNS_SYSTEMD): systemd/smartdns.service.in
 
 help:
 	@echo "Options:"
+	@echo "  WITH_GEOSITE_DB=auto|1|0: Build optional libgeosite (PCRE2 >=10.42)"
+	@echo "  GEOSITE_LINK=static|dynamic: Fetch pinned libgeosite, then link statically (default) or load libgeosite.so"
 	@echo "  WITH_UI=1: Build with smartdns-ui plugin" 
 	@echo "  WITH_ZLIB=auto|1|0: Auto-detect, force enable, or disable zlib support"
 	@echo "  OPTIMIZE_SIZE=1: Optimize size of the smartdns-ui plugin (only for smartdns-ui)"
@@ -81,5 +109,8 @@ install: SMARTDNS_BIN
 	install -v -m 0755 -D -t $(DESTDIR)$(SYSCONFDIR)/init.d etc/init.d/smartdns
 	install -v -m 0640 -D -t $(DESTDIR)$(SYSCONFDIR)/smartdns etc/smartdns/smartdns.conf
 	install -v -m 0755 -D -t $(DESTDIR)$(SBINDIR) src/smartdns
+ifeq ($(GEOSITE_SRC_MODE),dynamic)
+	install -v -m 0755 -D -t $(DESTDIR)$(SLIBDIR) src/libgeosite.so
+endif
 	install -v -m 0644 -D -t $(DESTDIR)$(SYSTEMDSYSTEMUNITDIR) systemd/smartdns.service
 	$(call PLUGINS_TARGETS, install)

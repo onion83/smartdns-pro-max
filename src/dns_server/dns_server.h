@@ -90,6 +90,7 @@ typedef enum DNS_CHILD_POST_RESULT {
 } DNS_CHILD_POST_RESULT;
 
 struct rule_walk_args {
+	int policy_mode;
 	void *args;
 	int rule_index;
 	uint32_t full_key_len;
@@ -245,8 +246,12 @@ struct dns_request_pending_list {
 	struct hlist_node node;
 };
 
+struct dns_match_runtime;
 struct dns_request_domain_rule {
+	int match_error;
+	int flags_resolved;
 	uint32_t flags;
+	uint32_t flags_set;
 	struct dns_rule *rules[DOMAIN_RULE_MAX];
 	int is_sub_rule[DOMAIN_RULE_MAX];
 };
@@ -288,6 +293,8 @@ struct dns_request_txt {
 struct rule_trace;
 
 struct dns_request {
+	struct dns_match_runtime *match_runtime;
+	int match_runtime_pinned;
 	atomic_t refcnt;
 
 	struct dns_server_conn_head *conn;

@@ -14,6 +14,20 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 BIN=smartdns
+GEOSITE_LINK ?= static
+ifneq ($(filter $(GEOSITE_LINK),static dynamic none),$(GEOSITE_LINK))
+$(error GEOSITE_LINK must be static, dynamic, or none)
+endif
+ifeq ($(GEOSITE_LINK),static)
+PCRE2_STATIC := $(shell $(CC) -print-file-name=libpcre2-8.a)
+ifeq ($(PCRE2_STATIC),libpcre2-8.a)
+ifneq ($(filter clean,$(MAKECMDGOALS)),clean)
+$(error Static PCRE2 archive libpcre2-8.a is required)
+endif
+endif
+GEOSITE_INSTALL := $(if $(LOCAL_GEOSITE_INSTALL),$(LOCAL_GEOSITE_INSTALL),../third_party/geosite/install)
+GEOSITE_ARCHIVE := $(GEOSITE_INSTALL)/lib/libgeosite.a
+endif
 SMARTDNS_LIB=libsmartdns.a
 SMARTDNS_TEST_LIB=libsmartdns-test.a
 # libs without main.o
@@ -257,6 +271,9 @@ endif
 
 # Assemble CFLAGS: add OpenSSL and libcurl includes
 override CFLAGS += $(SSL_CFLAGS) $(CURL_CFLAGS)
+ifeq ($(GEOSITE_LINK),static)
+override CFLAGS += -DGEOSITE_LINK_STATIC -DGEOSITE_STATIC
+endif
 
 # Assemble LDFLAGS: add RPATH for dynamic libraries
 # RPATH ensures the runtime linker finds shared libs from custom prefixes
@@ -367,7 +384,13 @@ build-curl:
 	$(CC) -DTEST $(CFLAGS) -c $< -o $@
 
 $(BIN) : $(MAIN_OBJ) $(SMARTDNS_LIB)
-	$(CC) $(MAIN_OBJ) $(SMARTDNS_LIB) -o $@ $(LDFLAGS)
+	$(CC) $(MAIN_OBJ) $(SMARTDNS_LIB) $(GEOSITE_ARCHIVE) $(if $(GEOSITE_ARCHIVE),$(PCRE2_STATIC)) -o $@ $(LDFLAGS)
+
+ifeq ($(GEOSITE_LINK),static)
+$(GEOSITE_ARCHIVE):
+	sh ../third_party/build_geosite.sh static
+$(BIN): $(GEOSITE_ARCHIVE)
+endif
 
 $(SMARTDNS_TEST_LIB): $(TEST_OBJS)
 	$(AR) rcs $@ $^
@@ -383,7 +406,7 @@ clang-tidy:
 	clang-tidy -p=. $(LINT_OBJS:.o=.c) -- $(CFLAGS)
 
 clean:
-	$(RM) .allocator-* $(OBJS) $(BIN) $(SMARTDNS_LIB) $(MAIN_OBJ) $(SMARTDNS_TEST_LIB) $(TEST_OBJS)
+	$(RM) .allocator-* .geosite-link-* $(OBJS) $(BIN) $(SMARTDNS_LIB) $(MAIN_OBJ) $(SMARTDNS_TEST_LIB) $(TEST_OBJS)
 
 # lint specific files
 # make lint-files FILES="dns.c proxy.c"
@@ -406,3 +429,15 @@ $(ALLOCATOR_STAMP):
 	$(RM) .allocator-*
 	touch $@
 $(BIN): $(ALLOCATOR_STAMP)
+
+# A mode switch changes domain_match.o's ABI path and the binary's link inputs.
+GEOSITE_LINK_STAMP := .geosite-link-$(GEOSITE_LINK)
+$(GEOSITE_LINK_STAMP):
+	$(RM) .geosite-link-*
+	touch $@
+dns_conf/domain_match.o dns_conf/domain_match_test.o $(BIN): $(GEOSITE_LINK_STAMP)
+
+# Request/rule layouts are shared across translation units.
+override CFLAGS += -MMD -MP
+$(OBJS) $(TEST_OBJS) $(MAIN_OBJ): dns_server/dns_server.h include/smartdns/domain_match.h
+-include $(OBJS:.o=.d) $(TEST_OBJS:.o=.d) $(MAIN_OBJ:.o=.d)

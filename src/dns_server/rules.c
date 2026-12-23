@@ -19,10 +19,11 @@
 #include "rules.h"
 #include "address.h"
 #include "dns_server.h"
-#include "rule_trace.h"
 #include "ip_rule.h"
 #include "request.h"
 #include "request_pending.h"
+#include "rule_trace.h"
+#include "smartdns/domain_match.h"
 #include "soa.h"
 
 void *_dns_server_get_dns_rule_ext(struct dns_request_domain_rule *domain_rule, enum domain_rule rule)
@@ -103,6 +104,41 @@ static void _dns_server_update_rule_by_flags(struct dns_request_domain_rule *req
 	}
 }
 
+/* Resolve conflicts between extended layers while preserving native-only behavior. */
+static void policy_address_override(struct dns_request_domain_rule *out, int family)
+{
+	uint32_t global_soa = out->flags & DOMAIN_FLAG_ADDR_SOA;
+	uint32_t global_ignore = out->flags & DOMAIN_FLAG_ADDR_IGN;
+	out->flags &= ~(DOMAIN_FLAG_ADDR_SOA | DOMAIN_FLAG_ADDR_IGN);
+	if (family == 4) {
+		out->flags &= ~(DOMAIN_FLAG_ADDR_IPV4_SOA | DOMAIN_FLAG_ADDR_IPV4_IGN);
+		if (global_soa)
+			out->flags |= DOMAIN_FLAG_ADDR_IPV6_SOA;
+		if (global_ignore)
+			out->flags |= DOMAIN_FLAG_ADDR_IPV6_IGN;
+	} else {
+		out->flags &= ~(DOMAIN_FLAG_ADDR_IPV6_SOA | DOMAIN_FLAG_ADDR_IPV6_IGN);
+		if (global_soa)
+			out->flags |= DOMAIN_FLAG_ADDR_IPV4_SOA;
+		if (global_ignore)
+			out->flags |= DOMAIN_FLAG_ADDR_IPV4_IGN;
+	}
+}
+static int effective_policy_rule(struct dns_rule *rule, int sub)
+{
+	return rule && !(rule->sub_only && !sub) && !(rule->root_only && sub);
+}
+static void policy_prepare(struct dns_request_domain_rule *out, struct dns_domain_rule *leaf, int sub, int index)
+{
+	if (index >= 0)
+		return;
+	if (DOMAIN_RULE_ADDRESS_IPV4 < leaf->capacity && effective_policy_rule(leaf->rules[DOMAIN_RULE_ADDRESS_IPV4], sub))
+		policy_address_override(out, 4);
+	if (DOMAIN_RULE_ADDRESS_IPV6 < leaf->capacity && effective_policy_rule(leaf->rules[DOMAIN_RULE_ADDRESS_IPV6], sub))
+		policy_address_override(out, 6);
+	if (DOMAIN_RULE_NAMESERVER < leaf->capacity && effective_policy_rule(leaf->rules[DOMAIN_RULE_NAMESERVER], sub))
+		out->flags &= ~DOMAIN_FLAG_NAMESERVER_IGNORE;
+}
 static int _dns_server_get_rules(unsigned char *key, uint32_t key_len, int is_subkey, void *value, void *arg)
 {
 	struct rule_walk_args *walk_args = arg;
@@ -127,6 +163,9 @@ static int _dns_server_get_rules(unsigned char *key, uint32_t key_len, int is_su
 		i = 0;
 	}
 
+	if (walk_args->policy_mode)
+		policy_prepare(request_domain_rule, domain_rule, is_effective_sub, walk_args->rule_index);
+
 	for (; i < domain_rule->capacity; i++) {
 		if (domain_rule->rules[i] == NULL) {
 			if (walk_args->rule_index >= 0) {
@@ -145,7 +184,30 @@ static int _dns_server_get_rules(unsigned char *key, uint32_t key_len, int is_su
 				continue;
 			}
 
-			request_domain_rule->flags |= ((struct dns_rule_flags *)domain_rule->rules[i])->flags;
+			request_domain_rule->flags_set |= rule_flags->is_flag_set;
+			if (walk_args->policy_mode) {
+				uint32_t bits = rule_flags->flags;
+				uint32_t mask = rule_flags->is_flag_set;
+				if (bits & (DOMAIN_FLAG_ADDR_SOA | DOMAIN_FLAG_ADDR_IGN)) {
+					mask |= DOMAIN_FLAG_ADDR_SOA | DOMAIN_FLAG_ADDR_IPV4_SOA | DOMAIN_FLAG_ADDR_IPV6_SOA |
+							DOMAIN_FLAG_ADDR_IGN | DOMAIN_FLAG_ADDR_IPV4_IGN | DOMAIN_FLAG_ADDR_IPV6_IGN;
+					request_domain_rule->rules[DOMAIN_RULE_ADDRESS_IPV4] = NULL;
+					request_domain_rule->rules[DOMAIN_RULE_ADDRESS_IPV6] = NULL;
+				} else {
+					if (bits & (DOMAIN_FLAG_ADDR_IPV4_SOA | DOMAIN_FLAG_ADDR_IPV4_IGN)) {
+						policy_address_override(request_domain_rule, 4);
+						request_domain_rule->rules[DOMAIN_RULE_ADDRESS_IPV4] = NULL;
+					}
+					if (bits & (DOMAIN_FLAG_ADDR_IPV6_SOA | DOMAIN_FLAG_ADDR_IPV6_IGN)) {
+						policy_address_override(request_domain_rule, 6);
+						request_domain_rule->rules[DOMAIN_RULE_ADDRESS_IPV6] = NULL;
+					}
+				}
+				request_domain_rule->flags = (request_domain_rule->flags & ~mask) | bits;
+				request_domain_rule->flags_resolved = 1;
+			} else {
+				request_domain_rule->flags |= rule_flags->flags;
+			}
 		}
 
 		if (domain_rule->rules[i]->sub_only == 1 && is_effective_sub == 0) {
@@ -171,7 +233,36 @@ static int _dns_server_get_rules(unsigned char *key, uint32_t key_len, int is_su
 	return 0;
 }
 
-void _dns_server_get_domain_rule_by_domain_ext(struct dns_conf_group *conf,
+struct policy_walk {
+	struct rule_walk_args *walk;
+	struct dns_match_runtime *runtime;
+	const char *domain;
+	int kind;
+};
+static int policy_walk_match(void *data, const unsigned char *key, uint32_t len, void *value)
+{
+	struct policy_walk *p = data;
+	struct dns_domain_rule *leaf = value;
+	int index = p->walk->rule_index;
+	if (index >= 0 && (index >= leaf->capacity || !leaf->rules[index]))
+		return 0;
+	unsigned id = dns_match_key_id(key, len);
+	if (dns_match_kind(id) != p->kind)
+		return 0;
+	int hit = dns_match_test(id, p->domain, p->runtime);
+	struct dns_request_domain_rule *out = p->walk->args;
+	if (hit < 0) {
+		out->match_error = 1;
+		return 1;
+	}
+	if (hit) {
+		p->walk->policy_mode = 1;
+		out->flags_resolved = 1;
+		_dns_server_get_rules((unsigned char *)key, len, 0, value, p->walk);
+	}
+	return 0;
+}
+void _dns_server_get_domain_rule_by_domain_ext(struct dns_conf_group *conf, struct dns_match_runtime *runtime,
 											   struct dns_request_domain_rule *request_domain_rule, int rule_index,
 											   const char *domain, int out_log)
 {
@@ -199,6 +290,15 @@ void _dns_server_get_domain_rule_by_domain_ext(struct dns_conf_group *conf,
 	domain_key[domain_len] = 0;
 	walk_args.full_key_len = domain_len;
 
+	/* Sorted internal IDs give deterministic declaration order within each layer. */
+	struct policy_walk policy = {&walk_args, runtime, domain, DNS_MATCH_GEOSITE};
+	const unsigned char prefix = 0;
+	for (; policy.kind <= DNS_MATCH_REGEXP; policy.kind++) {
+		art_iter_prefix(&conf->domain_rule.tree, &prefix, 1, policy_walk_match, &policy);
+		if (request_domain_rule->match_error)
+			return;
+	}
+
 	/* find domain rule */
 	art_substring_walk(&conf->domain_rule.tree, (unsigned char *)domain_key, domain_len, _dns_server_get_rules,
 					   &walk_args);
@@ -221,6 +321,11 @@ void _dns_server_get_domain_rule_by_domain_ext(struct dns_conf_group *conf,
 			continue;
 		}
 
+		unsigned policy_id = dns_match_key_id(walk_args.key[i], walk_args.key_len[i]);
+		if (policy_id) {
+			tlog(TLOG_DEBUG, "domain %s matched selector %s (action %d)", domain, dns_match_pattern(policy_id), i);
+			continue;
+		}
 		matched_key_len = walk_args.key_len[i];
 		if (walk_args.key_len[i] >= sizeof(matched_key)) {
 			continue;
@@ -514,7 +619,7 @@ uint32_t _dns_server_get_rule_flags(struct dns_request *request)
 		return 0;
 	}
 
-	if (request->domain_rule.flags != 0) {
+	if (request->domain_rule.flags_resolved || request->domain_rule.flags != 0) {
 		return request->domain_rule.flags;
 	}
 
@@ -798,6 +903,11 @@ void _dns_server_get_domain_rule_by_domain(struct dns_request *request, const ch
 		return;
 	}
 
-	_dns_server_get_domain_rule_by_domain_ext(request->conf, &request->domain_rule, -1, domain, out_log);
+	if (!request->match_runtime_pinned) {
+		request->match_runtime = dns_match_acquire();
+		request->match_runtime_pinned = 1;
+	}
+	_dns_server_get_domain_rule_by_domain_ext(request->conf, request->match_runtime, &request->domain_rule, -1, domain,
+											  out_log);
 	request->skip_domain_rule = 1;
 }

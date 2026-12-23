@@ -632,17 +632,19 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 
 	/* check ipset rule */
 	rule_flags = _dns_server_get_dns_rule(request, DOMAIN_RULE_FLAGS);
+	uint32_t effective_flags = request->domain_rule.flags_resolved ? request->domain_rule.flags
+							   : rule_flags                        ? rule_flags->flags
+																   : 0;
 	if (rule_flags) {
-		if (rule_flags->flags & (DOMAIN_FLAG_IPSET_IGN | DOMAIN_FLAG_IPSET_IPV4_IGN | DOMAIN_FLAG_IPSET_IPV6_IGN)) {
+		if (effective_flags & (DOMAIN_FLAG_IPSET_IGN | DOMAIN_FLAG_IPSET_IPV4_IGN | DOMAIN_FLAG_IPSET_IPV6_IGN)) {
 			rule_trace_add(request, "post", "ipset-ignore", 0, "ipset '-': answers are not added to ipset");
 		}
 
-		if (rule_flags->flags &
-			(DOMAIN_FLAG_NFTSET_INET_IGN | DOMAIN_FLAG_NFTSET_IP_IGN | DOMAIN_FLAG_NFTSET_IP6_IGN)) {
+		if (effective_flags & (DOMAIN_FLAG_NFTSET_INET_IGN | DOMAIN_FLAG_NFTSET_IP_IGN | DOMAIN_FLAG_NFTSET_IP6_IGN)) {
 			rule_trace_add(request, "post", "nftset-ignore", 0, "nftset '-': answers are not added to nftset");
 		}
 	}
-	if (!rule_flags || (rule_flags->flags & DOMAIN_FLAG_IPSET_IGN) == 0) {
+	if (!rule_flags || (effective_flags & DOMAIN_FLAG_IPSET_IGN) == 0) {
 		ipset_rule = _dns_server_get_dns_rule(request, DOMAIN_RULE_IPSET);
 		if (ipset_rule == NULL) {
 			ipset_rule = _dns_server_get_bind_ipset_nftset_rule(request, DOMAIN_RULE_IPSET);
@@ -653,7 +655,7 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 		}
 	}
 
-	if (!rule_flags || (rule_flags->flags & DOMAIN_FLAG_IPSET_IPV4_IGN) == 0) {
+	if (!rule_flags || (effective_flags & DOMAIN_FLAG_IPSET_IPV4_IGN) == 0) {
 		ipset_rule_v4 = _dns_server_get_dns_rule(request, DOMAIN_RULE_IPSET_IPV4);
 		if (ipset_rule_v4 == NULL) {
 			ipset_rule_v4 = _dns_server_get_bind_ipset_nftset_rule(request, DOMAIN_RULE_IPSET_IPV4);
@@ -664,7 +666,7 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 		}
 	}
 
-	if (!rule_flags || (rule_flags->flags & DOMAIN_FLAG_IPSET_IPV6_IGN) == 0) {
+	if (!rule_flags || (effective_flags & DOMAIN_FLAG_IPSET_IPV6_IGN) == 0) {
 		ipset_rule_v6 = _dns_server_get_dns_rule(request, DOMAIN_RULE_IPSET_IPV6);
 		if (ipset_rule_v6 == NULL) {
 			ipset_rule_v6 = _dns_server_get_bind_ipset_nftset_rule(request, DOMAIN_RULE_IPSET_IPV6);
@@ -675,7 +677,7 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 		}
 	}
 
-	if (!rule_flags || (rule_flags->flags & DOMAIN_FLAG_NFTSET_IP_IGN) == 0) {
+	if (!rule_flags || (effective_flags & DOMAIN_FLAG_NFTSET_IP_IGN) == 0) {
 		nftset_ip = _dns_server_get_dns_rule(request, DOMAIN_RULE_NFTSET_IP);
 		if (nftset_ip == NULL) {
 			nftset_ip = _dns_server_get_bind_ipset_nftset_rule(request, DOMAIN_RULE_NFTSET_IP);
@@ -686,7 +688,7 @@ static int _dns_server_setup_ipset_nftset_packet(struct dns_server_post_context 
 		}
 	}
 
-	if (!rule_flags || (rule_flags->flags & DOMAIN_FLAG_NFTSET_IP6_IGN) == 0) {
+	if (!rule_flags || (effective_flags & DOMAIN_FLAG_NFTSET_IP6_IGN) == 0) {
 		nftset_ip6 = _dns_server_get_dns_rule(request, DOMAIN_RULE_NFTSET_IP6);
 
 		if (nftset_ip6 == NULL) {

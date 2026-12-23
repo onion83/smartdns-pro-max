@@ -33,7 +33,6 @@
 #include "dns64.h"
 #include "dns_conf_group.h"
 #include "domain_rule.h"
-#include "domain_rule.h"
 #include "domain_set.h"
 #include "geosite.h"
 #include "group.h"
@@ -53,6 +52,7 @@
 #include "qtype_soa.h"
 #include "server.h"
 #include "server_group.h"
+#include "smartdns/domain_match.h"
 #include "smartdns_domain.h"
 #include "speed_check_mode.h"
 #include "srv_record.h"
@@ -271,6 +271,7 @@ static struct config_item _config_item[] = {
 	CONF_CUSTOM("edns-client-subnet", _conf_edns_client_subnet, NULL),
 	CONF_CUSTOM("geosite-updater", _config_geosite_updater, NULL),
 	CONF_CUSTOM("geosite-dat", _config_geosite_dat, NULL),
+	CONF_CUSTOM("geosite-db", _config_geosite_db, NULL),
 	CONF_CUSTOM("geosite-set", _config_geosite_set, NULL),
 	CONF_CUSTOM("domain-set", _config_domain_set, NULL),
 	CONF_CUSTOM("domain-rules", _config_domain_rules, NULL),
@@ -390,6 +391,8 @@ static int _dns_server_load_conf_init(void)
 
 void dns_server_load_exit(void)
 {
+	geosite_db_shutdown();
+	dns_match_destroy();
 	_config_rule_group_destroy();
 	_config_client_rule_destroy();
 	_config_ipset_table_destroy();
@@ -514,6 +517,9 @@ static int _dns_conf_load_post(void)
 	}
 
 	_dns_conf_group_post();
+	dns_match_finalize();
+	if (geosite_db_start())
+		return -1;
 
 	_dns_conf_dns64_post();
 

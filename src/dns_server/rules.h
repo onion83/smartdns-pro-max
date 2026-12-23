@@ -44,6 +44,7 @@ int _dns_server_get_reply_ttl(struct dns_request *request, int ttl);
 int _dns_server_is_dns_rule_extract_match(struct dns_request *request, enum domain_rule rule);
 
 void _dns_server_get_domain_rule_by_domain_ext(struct dns_conf_group *conf,
+		struct dns_match_runtime *runtime,
 											   struct dns_request_domain_rule *request_domain_rule, int rule_index,
 											   const char *domain, int out_log);
 

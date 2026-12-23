@@ -360,6 +360,8 @@ int _dns_server_do_query(struct dns_request *request, int skip_notify_event)
 
 	/* lookup domain rule */
 	_dns_server_get_domain_rule(request);
+	if (request->domain_rule.match_error)
+		goto errout;
 
 	rule_trace_match_summary(request);
 
@@ -1203,6 +1205,7 @@ static void _dns_server_period_run(unsigned int msec)
 int dns_server_run(void)
 {
 	geosite_download_event_start();
+	geosite_db_live_start();
 	struct epoll_event events[DNS_MAX_EVENTS + 1];
 	int num = 0;
 	int i = 0;

@@ -115,14 +115,16 @@ void _dns_server_set_dualstack_selection(struct dns_request *request)
 
 	rule_flag = _dns_server_get_dns_rule(request, DOMAIN_RULE_FLAGS);
 	if (rule_flag) {
-		if (rule_flag->flags & DOMAIN_FLAG_DUALSTACK_SELECT) {
+		if ((request->domain_rule.flags_resolved ? request->domain_rule.flags : rule_flag->flags) &
+			DOMAIN_FLAG_DUALSTACK_SELECT) {
 			request->dualstack_selection = 1;
 			rule_trace_add(request, "action", "--dualstack-ip-selection", 0,
 						   "dualstack ip selection enabled by rule");
 			return;
 		}
 
-		if (rule_flag->is_flag_set & DOMAIN_FLAG_DUALSTACK_SELECT) {
+		if ((request->domain_rule.flags_resolved ? request->domain_rule.flags_set : rule_flag->is_flag_set) &
+			DOMAIN_FLAG_DUALSTACK_SELECT) {
 			request->dualstack_selection = 0;
 			rule_trace_add(request, "action", "--dualstack-ip-selection", 0,
 						   "dualstack ip selection disabled by rule (explicit no)");

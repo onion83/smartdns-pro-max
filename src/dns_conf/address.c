@@ -20,6 +20,7 @@
 #include "domain_rule.h"
 #include "get_domain.h"
 #include "ptr.h"
+#include "smartdns/domain_match.h"
 #include "smartdns/util.h"
 
 #define TMP_BUFF_LEN 1024
@@ -134,7 +135,8 @@ int _conf_domain_rule_address(char *domain, const char *domain_address)
 		}
 
 		/* add PTR */
-		if (dns_conf.expand_ptr_from_address == 1 && ip[0] != '\0' && _conf_ptr_add(domain, ip, 0) != 0) {
+		if (dns_conf.expand_ptr_from_address == 1 && strncmp(domain, "@domain-match:", 14) != 0 && ip[0] != '\0' &&
+			_conf_ptr_add(domain, ip, 0) != 0) {
 			goto errout;
 		}
 

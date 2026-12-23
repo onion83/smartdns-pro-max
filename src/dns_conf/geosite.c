@@ -19,10 +19,11 @@
 #define _GNU_SOURCE
 
 #include "geosite.h"
+#include "dns_conf_group.h"
 #include "domain_rule.h"
 #include "domain_set.h"
-#include "dns_conf_group.h"
 #include "smartdns/dns_cache.h"
+#include "smartdns/domain_match.h"
 #include "smartdns/lib/idna.h"
 #include "smartdns/lib/stringutil.h"
 #include "smartdns/tlog.h"
@@ -49,6 +50,18 @@
 
 #ifdef USE_CURL
 #include <curl/curl.h>
+static _Thread_local int binary_transfer;
+static int binary_db_stopping(void);
+static int binary_db_progress(void *context, curl_off_t total, curl_off_t done, curl_off_t upload_total,
+							  curl_off_t upload_done)
+{
+	(void)context;
+	(void)total;
+	(void)done;
+	(void)upload_total;
+	(void)upload_done;
+	return binary_db_stopping();
+}
 #endif
 
 
@@ -177,6 +190,7 @@ static int geosite_download_efd = -1;
 
 #define MAX_LINE_LEN 4096
 #define GEOSITE_MAX_FILE_SIZE (64 * 1024 * 1024)
+#define GEOSITE_DB_MAX_FILE_SIZE (128 * 1024 * 1024)
 
 static pthread_mutex_t geosite_error_lock = PTHREAD_MUTEX_INITIALIZER;
 static char geosite_commit_error[256];
@@ -601,7 +615,7 @@ static int _geosite_parent_fd(const char *path, char *name, size_t size)
 	}
 }
 
-static int _geosite_open_file(const char *path)
+static int _geosite_open_file_limit(const char *path, size_t limit)
 {
 	char name[DNS_MAX_PATH];
 	int dir = _geosite_parent_fd(path, name, sizeof(name));
@@ -609,10 +623,15 @@ static int _geosite_open_file(const char *path)
 	int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 	close(dir);
 	struct stat st;
-	if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > GEOSITE_MAX_FILE_SIZE)) {
+	if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || (st.st_size < 0 || (uint64_t)st.st_size > limit))) {
 		close(fd); fd = -1;
 	}
 	return fd;
+}
+
+static int _geosite_open_file(const char *path)
+{
+	return _geosite_open_file_limit(path, GEOSITE_MAX_FILE_SIZE);
 }
 
 void geosite_dat_table_init(void)
@@ -845,7 +864,9 @@ static size_t _curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdat
 	if (size && nmemb > SIZE_MAX / size) return 0;
 	size_t bytes = size * nmemb;
 	long position = ftell(fp);
-	if (position < 0 || bytes > GEOSITE_MAX_FILE_SIZE || (size_t)position > GEOSITE_MAX_FILE_SIZE - bytes) return 0;
+	size_t limit = binary_transfer ? GEOSITE_DB_MAX_FILE_SIZE : GEOSITE_MAX_FILE_SIZE;
+	if (position < 0 || bytes > limit || (size_t)position > limit - bytes)
+		return 0;
 	return fwrite(ptr, 1, bytes, fp);
 }
 
@@ -934,6 +955,10 @@ static int _download_file(const char *url, const char *output_path, const char *
 		return -1;
 	}
 
+	if (binary_transfer) {
+		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, binary_db_progress);
+		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+	}
 	curl_easy_setopt(curl, CURLOPT_URL, url);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, _curl_write_cb);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
@@ -941,7 +966,8 @@ static int _download_file(const char *url, const char *output_path, const char *
 	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_data);
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
-	curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)GEOSITE_MAX_FILE_SIZE);
+	curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE,
+					 (curl_off_t)(binary_transfer ? GEOSITE_DB_MAX_FILE_SIZE : GEOSITE_MAX_FILE_SIZE));
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, (long)geosite_updater.http_timeout > 30 ? 30L : (long)geosite_updater.http_timeout);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)geosite_updater.http_timeout);
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, geosite_updater.user_agent);
@@ -1222,16 +1248,16 @@ int geosite_validate_file(const char *path, int allow_empty)
 }
 
 /* Publish only after the candidate rule trees have been built successfully. */
-static int _geosite_publish_candidate(void)
+static int _geosite_publish_file(struct geosite_dat *dat, const char *candidate, int legacy_error)
 {
-	if (!geosite_candidate_dat) return 0;
 	char target[DNS_MAX_PATH], source[DNS_MAX_PATH];
-	int dir = _geosite_parent_fd(geosite_candidate_dat->file, target, sizeof(target));
-	int staged_dir = _geosite_parent_fd(geosite_candidate_path, source, sizeof(source));
+	int dir = _geosite_parent_fd(dat->file, target, sizeof(target));
+	int staged_dir = _geosite_parent_fd(candidate, source, sizeof(source));
 	if (dir < 0 || staged_dir < 0) { if (dir >= 0) close(dir); if (staged_dir >= 0) close(staged_dir); return -1; }
 	struct stat previous, staged, directory;
 	if (fstat(dir, &directory) || (directory.st_mode & 0022)) {
-		_geosite_set_error("publish: directory is group/world writable or inaccessible");
+        if (legacy_error) _geosite_set_error("publish: directory is group/world writable or inaccessible");
+        else tlog(TLOG_ERROR, "geosite-db publish: directory is group/world writable or inaccessible");
 		close(dir); close(staged_dir); return -1;
 	}
 	int have_old = fstatat(dir, target, &previous, AT_SYMLINK_NOFOLLOW) == 0;
@@ -1249,11 +1275,17 @@ static int _geosite_publish_candidate(void)
  out:
 	if (ret) {
 		int saved_errno = errno;
-		_geosite_set_error("publish: cannot replace file: %s", strerror(saved_errno));
+        if (legacy_error) _geosite_set_error("publish: cannot replace file: %s", strerror(saved_errno));
+        else tlog(TLOG_ERROR, "geosite-db publish: cannot replace file: %s", strerror(saved_errno));
 	}
 	if (fd >= 0) close(fd);
 	close(dir); close(staged_dir);
 	return ret;
+}
+
+static int _geosite_publish_candidate(void)
+{
+	return geosite_candidate_dat ? _geosite_publish_file(geosite_candidate_dat, geosite_candidate_path, 1) : 0;
 }
 
 #ifdef __linux__
@@ -1740,6 +1772,7 @@ int geosite_download_single_url_file_sync(const char *name, int force)
  * wall-clock time for local files. */
 int geosite_check_and_download(void)
 {
+	geosite_db_tick();
 	struct geosite_dat *dat = NULL;
 	struct hlist_node *tmp = NULL;
 	unsigned long i = 0;
@@ -2842,4 +2875,311 @@ char *geosite_dat_list_to_json(void)
 	offset += snprintf(buf + offset, buf_size - offset, "]");
 
 	return buf;
+}
+
+/* Binary GeoSite uses the existing HTTP settings and file publication primitive,
+ * but never enters the text caches, set expansion, or ART replay machinery. */
+static struct {
+	struct geosite_dat source;
+	pthread_mutex_t mutex;
+	pthread_cond_t wake;
+	pthread_t worker;
+	int configured, ready, started, pending, busy, stop;
+	unsigned last_check;
+	char content_hash[33];
+} binary_db = {.mutex = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
+
+int _config_geosite_db(void *data, int argc, char *argv[])
+{
+	(void)data;
+	if (binary_db.configured || argc < 2 || argc > 3 || strlen(argv[1]) >= DNS_MAX_PATH)
+		return -1;
+	struct geosite_dat *d = &binary_db.source;
+	d->update_interval = geosite_updater.default_interval;
+	if (argc == 3) {
+		char *end;
+		errno = 0;
+		long seconds = strtol(argv[2], &end, 10);
+		if (errno || *end || seconds < 0 || seconds > INT_MAX)
+			return -1;
+		d->update_interval = (int)seconds;
+	}
+	safe_strncpy(d->name, "geosite-db", sizeof(d->name));
+	d->is_url = _is_url(argv[1]);
+#ifndef USE_CURL
+	if (d->is_url) {
+		tlog(TLOG_ERROR, "geosite-db: URL sources require a libcurl-enabled build");
+		return -1;
+	}
+#endif
+	const char *base = geosite_updater.data_dir[0] ? geosite_updater.data_dir : "./data";
+	if (d->is_url) {
+		safe_strncpy(d->url, argv[1], sizeof(d->url));
+		if (mkdir(base, 0755) && errno != EEXIST)
+			return -1;
+		if (snprintf(d->file, sizeof(d->file), "%s/geosite-db.dat", base) >= (int)sizeof(d->file))
+			return -1;
+	} else if (argv[1][0] == '/') {
+		safe_strncpy(d->file, argv[1], sizeof(d->file));
+	} else {
+		if (snprintf(d->file, sizeof(d->file), "%s/%s", base, argv[1]) >= (int)sizeof(d->file))
+			return -1;
+	}
+	binary_db.configured = 1;
+	return 0;
+}
+static int binary_db_stopping(void)
+{
+	pthread_mutex_lock(&binary_db.mutex);
+	int stop = binary_db.stop;
+	pthread_mutex_unlock(&binary_db.mutex);
+	return stop;
+}
+static int binary_db_wait_retry(void)
+{
+	struct timespec until;
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += geosite_updater.http_retry_interval;
+	pthread_mutex_lock(&binary_db.mutex);
+	if (!binary_db.stop)
+		pthread_cond_timedwait(&binary_db.wake, &binary_db.mutex, &until);
+	int stop = binary_db.stop;
+	pthread_mutex_unlock(&binary_db.mutex);
+	return stop;
+}
+static int binary_db_copy(const char *from, const char *to)
+{
+	int input = _geosite_open_file_limit(from, GEOSITE_DB_MAX_FILE_SIZE);
+	int output = open(to, O_WRONLY | O_TRUNC | O_NOFOLLOW | O_CLOEXEC);
+	if (input < 0 || output < 0) {
+		if (input >= 0)
+			close(input);
+		if (output >= 0)
+			close(output);
+		return -1;
+	}
+	struct stat before, after;
+	if (fstat(input, &before)) {
+		close(input);
+		close(output);
+		return -1;
+	}
+	int result = 0;
+	size_t total = 0;
+	char buffer[32768];
+	ssize_t n;
+	while ((n = read(input, buffer, sizeof(buffer))) > 0) {
+		total += (size_t)n;
+		if (total > GEOSITE_DB_MAX_FILE_SIZE) {
+			result = -1;
+			break;
+		}
+		ssize_t pos = 0;
+		while (pos < n) {
+			ssize_t written = write(output, buffer + pos, (size_t)(n - pos));
+			if (written <= 0) {
+				result = -1;
+				break;
+			}
+			pos += written;
+		}
+		if (result)
+			break;
+	}
+	if (n < 0 || fstat(input, &after) || before.st_size != after.st_size ||
+		before.st_mtim.tv_sec != after.st_mtim.tv_sec || before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
+		before.st_ctim.tv_sec != after.st_ctim.tv_sec || before.st_ctim.tv_nsec != after.st_ctim.tv_nsec ||
+		fsync(output))
+		result = -1;
+	if (close(output))
+		result = -1;
+	close(input);
+	return result;
+}
+/* Called only by startup or the single joinable worker. Persist before a no-fail
+ * pointer exchange. Hashing the immutable candidate also catches same-mtime edits. */
+static int binary_db_refresh(int startup)
+{
+	struct geosite_dat *d = &binary_db.source;
+	char workspace[DNS_MAX_PATH];
+	const char *tmpdir = getenv("TMPDIR");
+	if (!tmpdir || !*tmpdir)
+		tmpdir = "/tmp";
+	int path_len = snprintf(workspace, sizeof(workspace), "%s/smartdns-geosite-db.XXXXXX", tmpdir);
+	if (path_len < 0 || path_len >= (int)sizeof(workspace) || !mkdtemp(workspace))
+		return -1;
+	char input[DNS_MAX_PATH], candidate[DNS_MAX_PATH + 32] = "";
+	path_len = snprintf(input, sizeof(input), "%s/input", workspace);
+	if (path_len < 0 || path_len >= (int)sizeof(input)) {
+		rmdir(workspace);
+		return -1;
+	}
+	int fd = open(input, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		rmdir(workspace);
+		return -1;
+	}
+	close(fd);
+	int result = -1;
+	int fetched = d->is_url && (!startup || access(d->file, F_OK) != 0);
+	char etag[128] = "";
+	if (fetched) {
+		int rc = -1;
+		for (int attempt = 0; attempt <= geosite_updater.http_retry; attempt++) {
+			if (binary_db_stopping())
+				goto out;
+			etag[0] = 0;
+#ifdef USE_CURL
+			binary_transfer = 1;
+			rc = _download_file(d->url, input, startup || access(d->file, F_OK) ? "" : d->etag, etag);
+			binary_transfer = 0;
+#else
+			rc = -1;
+#endif
+			if (rc >= 0 || attempt == geosite_updater.http_retry)
+				break;
+			if (binary_db_wait_retry())
+				goto out;
+		}
+		if (rc == 1) {
+			/* An unsolicited 304 cannot initialize an absent database. */
+			result = startup ? -1 : 0;
+			goto out;
+		}
+		if (rc)
+			goto out;
+	} else if (binary_db_copy(d->file, input))
+		goto out;
+	char hash[33];
+	if (_compute_file_hash(input, GEOSITE_DIFF_MD5, hash, sizeof(hash)))
+		goto out;
+	if (!startup && !strcmp(hash, binary_db.content_hash)) {
+		if (fetched)
+			safe_strncpy(d->etag, etag, sizeof(d->etag));
+		result = 0;
+		goto out;
+	}
+	const char *load_path = input;
+	if (fetched) {
+		char parent[DNS_MAX_PATH];
+		safe_strncpy(parent, d->file, sizeof(parent));
+		char *slash = strrchr(parent, '/');
+		if (slash) {
+			if (slash == parent)
+				slash[1] = 0;
+			else
+				*slash = 0;
+		} else
+			safe_strncpy(parent, ".", sizeof(parent));
+		if (snprintf(candidate, sizeof(candidate), "%s/.geosite-db-XXXXXX", parent) >= (int)sizeof(candidate))
+			goto out;
+		fd = mkstemp(candidate);
+		if (fd < 0) {
+			candidate[0] = 0;
+			goto out;
+		}
+		close(fd);
+		if (binary_db_copy(input, candidate))
+			goto out;
+		load_path = candidate;
+	}
+	struct dns_match_runtime *runtime = dns_match_prepare(load_path);
+	if (!runtime)
+		goto out;
+	if (binary_db_stopping() || (fetched && _geosite_publish_file(d, candidate, 0))) {
+		dns_match_release(runtime);
+		goto out;
+	}
+	dns_match_publish(runtime);
+	safe_strncpy(binary_db.content_hash, hash, sizeof(binary_db.content_hash));
+	if (fetched)
+		safe_strncpy(d->etag, etag, sizeof(d->etag));
+	tlog(TLOG_INFO, "geosite-db: validated generation published from %s", d->file);
+	result = 0;
+out:
+	if (candidate[0])
+		unlink(candidate);
+	unlink(input);
+	rmdir(workspace);
+	if (result)
+		tlog(TLOG_WARN, "geosite-db: candidate rejected or publication failed; previous runtime retained%s",
+			 d->is_url ? "; managed cache retained" : "; externally modified input is not restored");
+	return result;
+}
+static void *binary_db_worker(void *unused)
+{
+	(void)unused;
+	pthread_mutex_lock(&binary_db.mutex);
+	for (;;) {
+		while (!binary_db.pending && !binary_db.stop)
+			pthread_cond_wait(&binary_db.wake, &binary_db.mutex);
+		if (binary_db.stop)
+			break;
+		binary_db.pending = 0;
+		binary_db.busy = 1;
+		pthread_mutex_unlock(&binary_db.mutex);
+		binary_db_refresh(0);
+		pthread_mutex_lock(&binary_db.mutex);
+		binary_db.busy = 0;
+	}
+	pthread_mutex_unlock(&binary_db.mutex);
+	return NULL;
+}
+int geosite_db_start(void)
+{
+	if (!binary_db.configured) {
+		if (dns_match_needs_database()) {
+			tlog(TLOG_ERROR, "geosite-db: category rules require a geosite-db source");
+			return -1;
+		}
+		return 0;
+	}
+	if (binary_db_refresh(1))
+		return -1;
+	/* Configuration runs before daemon fork: start the worker only in the live
+	 * main loop, never fork a process that already owns this thread. */
+	binary_db.ready = 1;
+	binary_db.last_check = (unsigned)time(NULL);
+	return 0;
+}
+void geosite_db_live_start(void)
+{
+    /* Persisted answers predate the current DAT/configuration. Do not serve them
+     * as current-policy answers; subsequent writes use the generation guard. */
+    if (binary_db.ready) dns_cache_flush();
+}
+void geosite_db_tick(void)
+{
+	if (!binary_db.ready || binary_db.source.update_interval <= 0)
+		return;
+	if (!binary_db.started) {
+		if (pthread_create(&binary_db.worker, NULL, binary_db_worker, NULL)) {
+			tlog(TLOG_ERROR, "geosite-db: cannot start refresh worker");
+			return;
+		}
+		binary_db.started = 1;
+	}
+	unsigned now = (unsigned)time(NULL);
+	pthread_mutex_lock(&binary_db.mutex);
+	if (!binary_db.busy && !binary_db.pending &&
+		now - binary_db.last_check >= (unsigned)binary_db.source.update_interval) {
+		binary_db.last_check = now;
+		binary_db.pending = 1;
+		pthread_cond_signal(&binary_db.wake);
+	}
+	pthread_mutex_unlock(&binary_db.mutex);
+}
+void geosite_db_shutdown(void)
+{
+	pthread_mutex_lock(&binary_db.mutex);
+	binary_db.stop = 1;
+	pthread_cond_signal(&binary_db.wake);
+	pthread_mutex_unlock(&binary_db.mutex);
+	if (binary_db.started)
+		pthread_join(binary_db.worker, NULL);
+	binary_db.configured = binary_db.ready = binary_db.started = binary_db.pending = binary_db.busy = 0;
+	binary_db.last_check = 0;
+	binary_db.content_hash[0] = 0;
+	memset(&binary_db.source, 0, sizeof(binary_db.source));
+	binary_db.stop = 0;
 }

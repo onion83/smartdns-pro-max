@@ -1,7 +1,7 @@
 # Pre-built builder base for smartdns compilation (musl static toolchain).
 # Works for BOTH linux/amd64 and linux/arm64 — selected via TARGETARCH.
 #
-# Contains: C toolchain, Rust (rustup + musl-target + bindgen), static OpenSSL, static libcurl.
+# Contains: C toolchain, Rust, OpenSSL, libcurl, and pinned libgeosite.
 #
 # Architecture selection (TARGETARCH):
 #   - buildx: set automatically, just pass --platform linux/amd64 or linux/arm64
@@ -45,6 +45,8 @@ RUN apk add --no-cache \
     zlib-static \
     zstd-static \
     brotli-static \
+    pcre2-dev \
+    pcre2-static \
     pkgconf \
     git \
     ca-certificates \
@@ -82,6 +84,11 @@ RUN chmod +x /tmp/build_curl.sh && \
     /tmp/build_curl.sh ${CURL_VERSION} both && \
     rm -f /tmp/build_curl.sh
 
+# --- libgeosite (pinned independent project; sources are not vendored here) ---
+COPY third_party/build_geosite.sh /build/third_party/build_geosite.sh
+RUN LOCAL_GEOSITE_INSTALL=/opt/geosite \
+    sh /build/third_party/build_geosite.sh both
+
 # Symlink shared libraries to /usr/lib so dynamic linker can find them
 # This allows /opt/curl/bin/curl and other dynamic-linked binaries to work
 RUN for lib in /opt/openssl/lib/*.so*; do \
@@ -100,6 +107,7 @@ RUN ln -sf /opt/openssl/bin/openssl /usr/bin/openssl && \
 # --- Persistent env for all child images ---
 ENV LOCAL_CURL_DIR=/opt/curl
 ENV LOCAL_OPENSSL_DIR=/opt/openssl
+ENV LOCAL_GEOSITE_INSTALL=/opt/geosite
 ENV NO_GIT_VER=1
 ENV PATH="/root/.cargo/bin:${PATH}"
 
@@ -109,5 +117,7 @@ WORKDIR /build
 RUN echo "=== Builder base verification (${TARGETARCH}) ===" && \
     echo "OpenSSL:" && ls -lh /opt/openssl/lib/libcrypto.a /opt/openssl/lib/libssl.a && \
     echo "libcurl:" && ls -lh /opt/curl/lib/libcurl.a && \
+    echo "PCRE2:" && ls -lh /usr/lib/libpcre2-8.a && \
+    echo "libgeosite:" && ls -lh /opt/geosite/lib/libgeosite.a /opt/geosite/lib/libgeosite.so && \
     echo "Rust:" && rustc --version && cargo version && bindgen --version && \
     echo "=== Base OK ==="

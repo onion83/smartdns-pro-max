@@ -1,0 +1,380 @@
+#define _GNU_SOURCE
+#include "smartdns/domain_match.h"
+#include "smartdns/geosite.h"
+#include "dns_conf_group.h"
+#include "smartdns/dns_cache.h"
+#include "smartdns/tlog.h"
+#include <dlfcn.h>
+#include <pthread.h>
+#include <regex.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#define MATCH_MAX 4096
+#define PATTERN_MAX 1024
+#define MARKER "@domain-match:"
+struct matcher {
+	char *pattern;
+	int kind, active;
+	regex_t regex;
+};
+static struct matcher matchers[MATCH_MAX];
+static unsigned count;
+struct geosite_api {
+	void *handle;
+	gs_db *(*open_selected)(const char *, const char *const *, size_t, gs_error *);
+	void (*close)(gs_db *);
+	gs_snapshot *(*acquire)(gs_db *);
+	void (*release)(gs_snapshot *);
+	gs_selector *(*compile)(gs_snapshot *, const char *, gs_error *);
+	int (*match)(const gs_selector *, const char *, gs_error *);
+	void (*free_selector)(gs_selector *);
+};
+static struct geosite_api api;
+struct dns_match_runtime {
+	atomic_uint refs;
+	gs_db *db;
+	gs_selector **selectors;
+};
+static pthread_rwlock_t runtime_lock = PTHREAD_RWLOCK_INITIALIZER;
+static struct dns_match_runtime *current;
+static int cache_ready = 1;
+static atomic_uint live;
+int dns_match_is_expression(const char *s)
+{
+	return s && (!strncmp(s, "keyword:", 8) || !strncmp(s, "regexp:", 7) || !strncmp(s, "geosite-db:", 11));
+}
+int dns_match_register(const char *pattern, char *marker, size_t size)
+{
+	if (!dns_match_is_expression(pattern) || strlen(pattern) > PATTERN_MAX)
+		return -1;
+	unsigned i;
+	for (i = 0; i < count; i++)
+		if (!strcmp(pattern, matchers[i].pattern))
+			break;
+	if (i == count) {
+		if (count == MATCH_MAX)
+			return -1;
+		int kind = !strncmp(pattern, "keyword:", 8)  ? DNS_MATCH_KEYWORD
+				   : !strncmp(pattern, "regexp:", 7) ? DNS_MATCH_REGEXP
+													 : DNS_MATCH_GEOSITE;
+		const char *text = strchr(pattern, ':') + 1;
+		if (!*text)
+			return -1;
+		for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+			if (*p <= 32 || *p >= 127 || *p == '/' || *p == ':' || (*p == '\\' && p[1] >= '0' && p[1] <= '9'))
+				return -1;
+			if (kind == DNS_MATCH_KEYWORD && !((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+											   (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_'))
+				return -1;
+		}
+		char *copy = strdup(pattern);
+		if (!copy)
+			return -1;
+		if (kind == DNS_MATCH_REGEXP) {
+			int err = regcomp(&matchers[i].regex, text, REG_EXTENDED | REG_ICASE | REG_NOSUB);
+			if (err) {
+				char error[256];
+				regerror(err, &matchers[i].regex, error, sizeof(error));
+				tlog(TLOG_ERROR, "domain-rules: invalid regexp: %s", error);
+				free(copy);
+				return -1;
+			}
+		}
+		matchers[i].pattern = copy;
+		matchers[i].kind = kind;
+		count++;
+	}
+	int n = snprintf(marker, size, MARKER "%u", i + 1);
+	return n < 0 || (size_t)n >= size ? -1 : 0;
+}
+int dns_match_key(const char *marker, unsigned char *key, size_t size)
+{
+	if (strncmp(marker, MARKER, sizeof(MARKER) - 1))
+		return 0;
+	char *end;
+	unsigned long id = strtoul(marker + sizeof(MARKER) - 1, &end, 10);
+	if (*end || !id || id > count || size < 5)
+		return -1;
+	key[0] = 0;
+	for (unsigned i = 0; i < 4; i++)
+		key[1 + i] = (unsigned char)(id >> (24 - i * 8));
+	return 5;
+}
+unsigned dns_match_key_id(const unsigned char *key, size_t size)
+{
+	if (!key || size != 5 || key[0])
+		return 0;
+	unsigned id = 0;
+	for (unsigned i = 1; i < 5; i++)
+		id = (id << 8) | key[i];
+	return id <= count ? id : 0;
+}
+int dns_match_kind(unsigned id)
+{
+	return id && id <= count ? matchers[id - 1].kind : DNS_MATCH_NONE;
+}
+const char *dns_match_pattern(unsigned id)
+{
+	return id && id <= count ? matchers[id - 1].pattern : "";
+}
+static int mark_active(void *unused, const unsigned char *key, uint32_t size, void *value)
+{
+	(void)unused;
+	struct dns_domain_rule *leaf = value;
+	unsigned id = dns_match_key_id(key, size);
+	if (id && leaf) {
+		for (unsigned i = 0; i < leaf->capacity; i++)
+			if (leaf->rules[i]) {
+				matchers[id - 1].active = 1;
+				break;
+			}
+	}
+	return 0;
+}
+void dns_match_finalize(void)
+{
+	struct dns_conf_group *group;
+	unsigned long bucket;
+	for (unsigned i = 0; i < count; i++)
+		matchers[i].active = 0;
+	hash_for_each(dns_conf_rule.group, bucket, group, node)
+	{
+		const unsigned char prefix = 0;
+		art_iter_prefix(&group->domain_rule.tree, &prefix, 1, mark_active, NULL);
+	}
+}
+int dns_match_needs_database(void)
+{
+	for (unsigned i = 0; i < count; i++)
+		if (matchers[i].active && matchers[i].kind == DNS_MATCH_GEOSITE)
+			return 1;
+	return 0;
+}
+int dns_match_test(unsigned id, const char *domain, const struct dns_match_runtime *runtime)
+{
+	if (!id || id > count || !domain)
+		return -1;
+	if (!*domain || !strcmp(domain, "."))
+		return 0;
+	const struct matcher *m = &matchers[id - 1];
+	if (m->kind == DNS_MATCH_GEOSITE) {
+		if (!runtime || !runtime->selectors[id - 1])
+			return -1;
+		gs_error error;
+		int result = api.match(runtime->selectors[id - 1], domain, &error);
+		if (result < 0)
+			tlog(TLOG_ERROR, "geosite-db matching failed: %s", error.message);
+		return result;
+	}
+	if (m->kind == DNS_MATCH_KEYWORD) {
+		const unsigned char *needle = (const unsigned char *)m->pattern + 8;
+		for (const unsigned char *start = (const unsigned char *)domain; *start; start++) {
+			const unsigned char *a = start, *b = needle;
+			while (*a && *b) {
+				unsigned char x = *a++, y = *b++;
+				if (x >= 'A' && x <= 'Z')
+					x += 'a' - 'A';
+				if (y >= 'A' && y <= 'Z')
+					y += 'a' - 'A';
+				if (x != y)
+					break;
+				if (!*b)
+					return 1;
+			}
+		}
+		return 0;
+	}
+	int rc = regexec(&m->regex, domain, 0, NULL, 0);
+	return rc == 0 ? 1 : rc == REG_NOMATCH ? 0 : -1;
+}
+static int load_api(void)
+{
+#ifdef GEOSITE_LINK_STATIC
+	if (api.open_selected)
+		return 0;
+	api.open_selected = gs_open_selected;
+	api.close = gs_close;
+	api.acquire = gs_acquire;
+	api.release = gs_release;
+	api.compile = gs_selector_compile;
+	api.match = gs_selector_match;
+	api.free_selector = gs_selector_free;
+	return 0;
+#else
+	if (api.handle)
+		return 0;
+	char path[4096];
+	/* Deliberately do not load an arbitrary library from the working directory. */
+	ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 32);
+	if (n > 0) {
+		path[n] = 0;
+		char *slash = strrchr(path, '/');
+		if (slash) {
+			strcpy(slash + 1, "libgeosite.so");
+			api.handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+		}
+	}
+	if (!api.handle)
+		api.handle = dlopen("libgeosite.so", RTLD_NOW | RTLD_LOCAL);
+	if (!api.handle) {
+		tlog(TLOG_ERROR, "geosite-db: cannot load libgeosite: %s", dlerror());
+		return -1;
+	}
+#define LOAD(field, symbol)                                                                                            \
+	do {                                                                                                               \
+		*(void **)(&api.field) = dlsym(api.handle, symbol);                                                            \
+		if (!api.field)                                                                                                \
+			goto fail;                                                                                                 \
+	} while (0)
+	LOAD(open_selected, "gs_open_selected");
+	LOAD(close, "gs_close");
+	LOAD(acquire, "gs_acquire");
+	LOAD(release, "gs_release");
+	LOAD(compile, "gs_selector_compile");
+	LOAD(match, "gs_selector_match");
+	LOAD(free_selector, "gs_selector_free");
+#undef LOAD
+	return 0;
+fail:
+	tlog(TLOG_ERROR, "geosite-db: incompatible libgeosite: %s", dlerror());
+	dlclose(api.handle);
+	memset(&api, 0, sizeof(api));
+	return -1;
+#endif
+}
+struct dns_match_runtime *dns_match_acquire(void)
+{
+	pthread_rwlock_rdlock(&runtime_lock);
+	struct dns_match_runtime *r = current;
+	if (r)
+		atomic_fetch_add_explicit(&r->refs, 1, memory_order_relaxed);
+	pthread_rwlock_unlock(&runtime_lock);
+	return r;
+}
+struct dns_match_runtime *dns_match_retain(struct dns_match_runtime *runtime)
+{
+	/* The caller already owns a reference, so no reclamation window exists. */
+	if (runtime)
+		atomic_fetch_add_explicit(&runtime->refs, 1, memory_order_relaxed);
+	return runtime;
+}
+void dns_match_release(struct dns_match_runtime *r)
+{
+	if (!r || atomic_fetch_sub_explicit(&r->refs, 1, memory_order_acq_rel) != 1)
+		return;
+	if (r->selectors) {
+		for (unsigned i = 0; i < count; i++)
+			api.free_selector(r->selectors[i]);
+		free(r->selectors);
+	}
+	if (r->db)
+		api.close(r->db);
+	free(r);
+	atomic_fetch_sub_explicit(&live, 1, memory_order_relaxed);
+}
+struct dns_match_runtime *dns_match_prepare(const char *path)
+{
+	if (atomic_load_explicit(&live, memory_order_relaxed) >= 4 || load_api()) {
+		tlog(TLOG_ERROR, "geosite-db: preparation refused (library unavailable or four retained generations)");
+		return NULL;
+	}
+	struct dns_match_runtime *r = calloc(1, sizeof(*r));
+	if (!r)
+		return NULL;
+	atomic_init(&r->refs, 1);
+	atomic_fetch_add_explicit(&live, 1, memory_order_relaxed);
+	gs_error error;
+    const char **selected = calloc(count ? count : 1, sizeof(*selected));
+    if (!selected) { dns_match_release(r); return NULL; }
+    size_t selected_count = 0;
+    for (unsigned i = 0; i < count; i++)
+        if (matchers[i].active && matchers[i].kind == DNS_MATCH_GEOSITE)
+            selected[selected_count++] = matchers[i].pattern + 11;
+    r->db = api.open_selected(path, selected, selected_count, &error);
+    free(selected);
+	if (!r->db) {
+		tlog(TLOG_ERROR, "geosite-db: %s", error.message);
+		dns_match_release(r);
+		return NULL;
+	}
+	r->selectors = calloc(count ? count : 1, sizeof(*r->selectors));
+	if (!r->selectors) {
+		dns_match_release(r);
+		return NULL;
+	}
+	gs_snapshot *s = api.acquire(r->db);
+	for (unsigned i = 0; i < count; i++) {
+		if (!matchers[i].active || matchers[i].kind != DNS_MATCH_GEOSITE)
+			continue;
+		r->selectors[i] = api.compile(s, matchers[i].pattern + 11, &error);
+		if (!r->selectors[i]) {
+			tlog(TLOG_ERROR, "geosite-db selector %s: %s", matchers[i].pattern, error.message);
+			api.release(s);
+			dns_match_release(r);
+			return NULL;
+		}
+	}
+	api.release(s);
+	return r;
+}
+int dns_match_cache_begin(const struct dns_match_runtime *runtime)
+{
+	pthread_rwlock_rdlock(&runtime_lock);
+	if (runtime != current || !cache_ready) {
+		pthread_rwlock_unlock(&runtime_lock);
+		return 0;
+	}
+	return 1;
+}
+void dns_match_cache_end(void)
+{
+	pthread_rwlock_unlock(&runtime_lock);
+}
+int dns_match_cache_allowed(const struct dns_match_runtime *runtime)
+{
+	int allowed = dns_match_cache_begin(runtime);
+	if (allowed)
+		dns_match_cache_end();
+	return allowed;
+}
+void dns_match_publish(struct dns_match_runtime *candidate)
+{
+	pthread_rwlock_wrlock(&runtime_lock);
+	struct dns_match_runtime *old = current;
+	current = candidate;
+	cache_ready = candidate == NULL;
+	pthread_rwlock_unlock(&runtime_lock);
+	if (candidate) {
+		/* While flushing, new requests bypass cache. Old-generation writes
+		 * cannot race this flush: writes hold the short runtime read lock. */
+		dns_cache_flush();
+		pthread_rwlock_wrlock(&runtime_lock);
+		cache_ready = 1;
+		pthread_rwlock_unlock(&runtime_lock);
+	}
+	dns_match_release(old);
+}
+void dns_match_destroy(void)
+{
+	dns_match_publish(NULL);
+	/* Configuration teardown follows request shutdown. Never unload pinned code. */
+	if (atomic_load_explicit(&live, memory_order_relaxed)) {
+		tlog(TLOG_ERROR, "geosite-db: runtime still pinned at teardown; retaining library and selectors");
+		return;
+	}
+	#ifndef GEOSITE_LINK_STATIC
+	if (api.handle)
+		dlclose(api.handle);
+	#endif
+	memset(&api, 0, sizeof(api));
+	for (unsigned i = 0; i < count; i++) {
+		if (matchers[i].kind == DNS_MATCH_REGEXP)
+			regfree(&matchers[i].regex);
+		free(matchers[i].pattern);
+	}
+	memset(matchers, 0, sizeof(matchers));
+	count = 0;
+}

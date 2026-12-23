@@ -25,6 +25,7 @@ geosite-updater -data-dir /var/lib/smartdns -http-use-etag yes -http-timeout 60
 geosite-db https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat 86400
 
 domain-rules /geosite-db:google/ -n free -speed-check-mode none
+domain-rules /geosite-db:google,microsoft,baidu/ -n free
 domain-rules /geosite-db:category-ads-all/ -a #
 domain-rules /geosite-db:steam@cn/ -n domestic
 
@@ -34,7 +35,7 @@ domain-rules /regexp:^facebook/ -n free
 
 也支持 `geosite-db /absolute/path/geosite.dat 300`。相对文件名以 geosite-updater 的 data-dir 为基准，默认 `./data`（SmartDNS 的工作目录按其原有启动逻辑确定）。只允许一个数据库声明；省略间隔时沿用 geosite-updater 默认间隔，0 表示只在启动时加载。现有主循环每 5 秒触发调度，因此检查粒度至少约 5 秒。
 
-分类选择器接受 `tag` 或 `tag@attribute`，分类名 ASCII 转小写，属性名保持原样。数据库内 full/domain/keyword/regexp 全部参与成员判断。不存在的分类或属性使启动/候选更新失败，不会静默忽略。可先用独立 CLI 查看分类。二进制源与旧 `geosite-dat/geosite-set` 文本源分开保存，不进入旧文本编辑/替换接口。
+分类选择器接受 `tag`、`tag@attribute`，也接受逗号分隔的多个选择器。多分类为 OR：任意一个命中即执行同一条规则的动作，规则优先级仍按整条配置计算。分类名 ASCII 转小写，属性名保持原样；空项属于语法错误。数据库内 full/domain/keyword/regexp 全部参与成员判断。任一分类或属性不存在都会使启动/候选更新失败，不会静默忽略。Web UI 保存配置时调用 C 主程序校验候选；缺失分类会在页面报出名称，原文件保留。可先用独立 CLI 查看分类。二进制源与旧 `geosite-dat/geosite-set` 文本源分开保存，不进入旧文本编辑/替换接口。
 
 手工 keyword 是 ASCII 不区分大小写子串。手工 regexp 使用核心 libc POSIX ERE，配置时编译，查询时 regexec；不加载 libgeosite、不需要 DAT。它不是 PCRE2/Go regexp，不能使用 `(?:...)`、前后向断言或反向引用；常用写法示例 `^facebook[0-9]+[.]com$`。输入为 DNS 域名，支持原有 IDNA 转换后的 ASCII 域名。选择器最长 1024 字节，最多 4096 个不同表达式。
 
@@ -84,6 +85,6 @@ LD_LIBRARY_PATH="$PWD/src${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
 
 ## 按需加载分类
 
-启动和每次刷新时，SmartDNS 先收集所有活跃的 `geosite-db:tag[@attribute]` 选择器，再把选择器传给 `gs_open_selected`。库读取 DAT 的 protobuf 边界与各分类名称，只为命中的分类解码规则、编译正则和建立索引。多个配置组引用同一分类时仅保留一份分类规则。带属性的选择器目前仍保留该分类的完整规则，以便准确验证属性及后续组合查询。独立 inspector CLI 和 Web 沿用全量加载，以支持浏览整个数据库。
+启动和每次刷新时，SmartDNS 先收集所有活跃规则中的 `geosite-db:tag[@attribute]` 选择器，多分类规则拆成各个分类后传给 `gs_open_selected`。库读取 DAT 的 protobuf 边界与各分类名称，只为命中的分类解码规则、编译正则和建立索引。多个配置组引用同一分类时仅保留一份分类规则。带属性的选择器目前仍保留该分类的完整规则，以便准确验证属性及后续组合查询。独立 inspector CLI 和 Web 沿用全量加载，以支持浏览整个数据库。
 
 过滤降低常驻规则内存与索引构建量。读取 DAT 的原始字节时仍有与文件大小相当的临时内存。未引用分类的规则内容不会逐条校验，因此 DAT 整体损坏但损坏位置只在未引用分类内部时，加载可能成功。引用分类、顶层 protobuf 边界和分类名称仍受校验。需要完整内容检查时可使用独立 CLI 的 `check` 命令。

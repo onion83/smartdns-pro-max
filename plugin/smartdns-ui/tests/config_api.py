@@ -116,6 +116,20 @@ with tempfile.TemporaryDirectory(prefix='config-api-', dir=os.environ.get('SMART
             assert request(file_path(main), 'PUT', {'content':original+'# saved\n'})[0] == 200
             assert main.read_text() == original+'# saved\n'
             assert request('/api/config/validate', 'POST')[1]['valid'] is True
+            def pb_varint(number):
+                result = bytearray()
+                while number > 127:
+                    result.append((number & 127) | 128)
+                    number >>= 7
+                return bytes(result + bytes([number]))
+            def pb_field(number, value):
+                return pb_varint(number * 8 + 2) + pb_varint(len(value)) + value
+            dat = root / 'geosite.dat'
+            dat.write_bytes(pb_field(1, pb_field(1, b'google') + pb_field(2, b'\x08\x02' + pb_field(2, b'google.test'))))
+            invalid_candidate = original + f'geosite-db {dat} 0\ndomain-rules /geosite-db:google,missing/ -a 192.0.2.45\n'
+            status, error = request(file_path(main), 'PUT', {'content':invalid_candidate})
+            assert status >= 400 and 'unknown category: missing' in error, (status, error)
+            assert main.read_text() == original+'# saved\n'
             assert request('/api/config/geosite/file?tag=local', 'PUT', {'content':'example.net\n'})[0] == 200
             assert geosite.read_text() == 'example.net\n'
             def dns_contains(domain, address):
@@ -240,7 +254,7 @@ with tempfile.TemporaryDirectory(prefix='config-api-', dir=os.environ.get('SMART
                 assert dns_contains('auto.example', '192.0.2.42')
             print('PASS: automatic local reload succeeds; invalid and empty external edits retain active rules')
             assert process.poll() is None
-            print('PASS: authenticated config API, path/symlink boundaries, rejected/valid/empty main and subconfig saves, validation, Geosite save')
+            print('PASS: authenticated config API, path/symlink boundaries, rejected/valid/empty config saves, missing GeoSite category error, Geosite save')
         finally:
             source_server.shutdown()
             source_server.server_close()

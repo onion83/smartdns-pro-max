@@ -17,6 +17,9 @@
 #define MARKER "@domain-match:"
 struct matcher {
 	char *pattern;
+	char *tags_storage;
+	char **tags;
+	size_t tag_count;
 	int kind, active;
 	regex_t regex;
 };
@@ -36,7 +39,10 @@ static struct geosite_api api;
 struct dns_match_runtime {
 	atomic_uint refs;
 	gs_db *db;
-	gs_selector **selectors;
+	struct {
+		gs_selector **items;
+		size_t count;
+	} *selectors;
 };
 static pthread_rwlock_t runtime_lock = PTHREAD_RWLOCK_INITIALIZER;
 static struct dns_match_runtime *current;
@@ -73,6 +79,38 @@ int dns_match_register(const char *pattern, char *marker, size_t size)
 		char *copy = strdup(pattern);
 		if (!copy)
 			return -1;
+		char *tags_storage = NULL;
+		char **tags = NULL;
+		size_t tag_count = 0;
+		if (kind == DNS_MATCH_GEOSITE) {
+			tag_count = 1;
+			for (const char *p = text; *p; p++)
+				if (*p == ',')
+					tag_count++;
+			tags_storage = strdup(text);
+			tags = calloc(tag_count, sizeof(*tags));
+			if (!tags_storage || !tags) {
+				free(tags_storage);
+				free(tags);
+				free(copy);
+				return -1;
+			}
+			char *next = tags_storage;
+			for (size_t j = 0; j < tag_count; j++) {
+				tags[j] = next;
+				char *comma = strchr(next, ',');
+				if (comma) {
+					*comma = 0;
+					next = comma + 1;
+				}
+				if (!*tags[j]) {
+					free(tags_storage);
+					free(tags);
+					free(copy);
+					return -1;
+				}
+			}
+		}
 		if (kind == DNS_MATCH_REGEXP) {
 			int err = regcomp(&matchers[i].regex, text, REG_EXTENDED | REG_ICASE | REG_NOSUB);
 			if (err) {
@@ -84,6 +122,9 @@ int dns_match_register(const char *pattern, char *marker, size_t size)
 			}
 		}
 		matchers[i].pattern = copy;
+		matchers[i].tags_storage = tags_storage;
+		matchers[i].tags = tags;
+		matchers[i].tag_count = tag_count;
 		matchers[i].kind = kind;
 		count++;
 	}
@@ -161,13 +202,19 @@ int dns_match_test(unsigned id, const char *domain, const struct dns_match_runti
 		return 0;
 	const struct matcher *m = &matchers[id - 1];
 	if (m->kind == DNS_MATCH_GEOSITE) {
-		if (!runtime || !runtime->selectors[id - 1])
+		if (!runtime || !runtime->selectors[id - 1].items)
 			return -1;
-		gs_error error;
-		int result = api.match(runtime->selectors[id - 1], domain, &error);
-		if (result < 0)
-			tlog(TLOG_ERROR, "geosite-db matching failed: %s", error.message);
-		return result;
+		for (size_t j = 0; j < runtime->selectors[id - 1].count; j++) {
+			gs_error error;
+			int result = api.match(runtime->selectors[id - 1].items[j], domain, &error);
+			if (result < 0) {
+				tlog(TLOG_ERROR, "geosite-db matching failed: %s", error.message);
+				return -1;
+			}
+			if (result)
+				return 1;
+		}
+		return 0;
 	}
 	if (m->kind == DNS_MATCH_KEYWORD) {
 		const unsigned char *needle = (const unsigned char *)m->pattern + 8;
@@ -266,8 +313,11 @@ void dns_match_release(struct dns_match_runtime *r)
 	if (!r || atomic_fetch_sub_explicit(&r->refs, 1, memory_order_acq_rel) != 1)
 		return;
 	if (r->selectors) {
-		for (unsigned i = 0; i < count; i++)
-			api.free_selector(r->selectors[i]);
+		for (unsigned i = 0; i < count; i++) {
+			for (size_t j = 0; j < r->selectors[i].count; j++)
+				api.free_selector(r->selectors[i].items[j]);
+			free(r->selectors[i].items);
+		}
 		free(r->selectors);
 	}
 	if (r->db)
@@ -287,14 +337,27 @@ struct dns_match_runtime *dns_match_prepare(const char *path)
 	atomic_init(&r->refs, 1);
 	atomic_fetch_add_explicit(&live, 1, memory_order_relaxed);
 	gs_error error;
-    const char **selected = calloc(count ? count : 1, sizeof(*selected));
-    if (!selected) { dns_match_release(r); return NULL; }
-    size_t selected_count = 0;
-    for (unsigned i = 0; i < count; i++)
-        if (matchers[i].active && matchers[i].kind == DNS_MATCH_GEOSITE)
-            selected[selected_count++] = matchers[i].pattern + 11;
-    r->db = api.open_selected(path, selected, selected_count, &error);
-    free(selected);
+	size_t selected_count = 0;
+	for (unsigned i = 0; i < count; i++)
+		if (matchers[i].active && matchers[i].kind == DNS_MATCH_GEOSITE)
+			selected_count += matchers[i].tag_count;
+	if (selected_count > 100000) {
+		tlog(TLOG_ERROR, "geosite-db: too many category selectors");
+		dns_match_release(r);
+		return NULL;
+	}
+	const char **selected = calloc(selected_count ? selected_count : 1, sizeof(*selected));
+	if (!selected) {
+		dns_match_release(r);
+		return NULL;
+	}
+	size_t next = 0;
+	for (unsigned i = 0; i < count; i++)
+		if (matchers[i].active && matchers[i].kind == DNS_MATCH_GEOSITE)
+			for (size_t j = 0; j < matchers[i].tag_count; j++)
+				selected[next++] = matchers[i].tags[j];
+	r->db = api.open_selected(path, selected, selected_count, &error);
+	free(selected);
 	if (!r->db) {
 		tlog(TLOG_ERROR, "geosite-db: %s", error.message);
 		dns_match_release(r);
@@ -309,12 +372,21 @@ struct dns_match_runtime *dns_match_prepare(const char *path)
 	for (unsigned i = 0; i < count; i++) {
 		if (!matchers[i].active || matchers[i].kind != DNS_MATCH_GEOSITE)
 			continue;
-		r->selectors[i] = api.compile(s, matchers[i].pattern + 11, &error);
-		if (!r->selectors[i]) {
-			tlog(TLOG_ERROR, "geosite-db selector %s: %s", matchers[i].pattern, error.message);
+		r->selectors[i].count = matchers[i].tag_count;
+		r->selectors[i].items = calloc(matchers[i].tag_count, sizeof(*r->selectors[i].items));
+		if (!r->selectors[i].items) {
 			api.release(s);
 			dns_match_release(r);
 			return NULL;
+		}
+		for (size_t j = 0; j < matchers[i].tag_count; j++) {
+			r->selectors[i].items[j] = api.compile(s, matchers[i].tags[j], &error);
+			if (!r->selectors[i].items[j]) {
+				tlog(TLOG_ERROR, "geosite-db selector %s: %s", matchers[i].tags[j], error.message);
+				api.release(s);
+				dns_match_release(r);
+				return NULL;
+			}
 		}
 	}
 	api.release(s);
@@ -373,6 +445,8 @@ void dns_match_destroy(void)
 	for (unsigned i = 0; i < count; i++) {
 		if (matchers[i].kind == DNS_MATCH_REGEXP)
 			regfree(&matchers[i].regex);
+		free(matchers[i].tags);
+		free(matchers[i].tags_storage);
 		free(matchers[i].pattern);
 	}
 	memset(matchers, 0, sizeof(matchers));

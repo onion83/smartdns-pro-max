@@ -31,7 +31,10 @@ def rule(kind, text, attrs=()):
 def group(tag, rules):
     return blob(1, blob(1, tag.encode()) + b''.join(blob(2, r) for r in rules))
 def dataset(suffix='example.com', attr='cn'):
-    return group('google', [rule(2, suffix), rule(3, 'exact.test'), rule(0, 'apple'), rule(1, '^facebook[0-9]+\\.com$')]) + group('steam', [rule(2, 'steam.test', [attr])])
+    return (group('google', [rule(2, suffix), rule(3, 'exact.test'), rule(0, 'apple'), rule(1, '^facebook[0-9]+\\.com$')])
+            + group('steam', [rule(2, 'steam.test', [attr])])
+            + group('microsoft', [rule(2, 'microsoft.test')])
+            + group('baidu', [rule(2, 'baidu.test')]))
 def expect(condition, detail):
     global checks
     assert condition, detail
@@ -239,7 +242,15 @@ domain-rules /keyword:order.test/ -a 192.0.2.10
         candidate_tmp = local / 'private-temp'; candidate_tmp.mkdir()
         candidate_env = dict(os.environ, TMPDIR=str(candidate_tmp))
         data = local / 'geosite.dat'; data.write_bytes(dataset())
+        for invalid in ['google,', ',google', 'google,,baidu']:
+            syntax(local, f'geosite-db {data} 0\ndomain-rules /geosite-db:{invalid}/ -a 192.0.2.25')
+        missing = local / 'missing.conf'
+        missing.write_text(f'geosite-db {data} 0\ndomain-rules /geosite-db:google,missing,baidu/ -a 192.0.2.25\n')
+        checked = subprocess.run([str(BIN), '-t', '-c', str(missing), '-p', '-'], capture_output=True, text=True, timeout=15)
+        expect(checked.returncode != 0 and 'unknown category: missing' in checked.stdout + checked.stderr,
+               ('missing category must name the failed tag', checked.stdout, checked.stderr))
         config = f'''geosite-db {data} 1
+domain-rules /geosite-db:google,microsoft,baidu/ -a 192.0.2.25
 domain-rules /geosite-db:google/ -a 192.0.2.20 -rr-ttl 123
 domain-rules /geosite-db:steam@cn/ -a 192.0.2.21
 domain-rules /keyword:apple/ -a 192.0.2.22
@@ -252,7 +263,7 @@ domain-rules /+.native.example.com/ -a 192.0.2.24
             invalid = subprocess.run([str(BIN), '-t', '-c', str(local / 'smartdns.conf'), '-p', '-'],
                                      capture_output=True, env=invalid_env, timeout=15)
             expect(invalid.returncode != 0, 'TMPDIR override is used for candidate files')
-            for name, ip in [('example.com','192.0.2.20'), ('www.example.com','192.0.2.20'), ('exact.test','192.0.2.20'), ('myapple.test','192.0.2.22'), ('facebook42.com','192.0.2.23'), ('steam.test','192.0.2.21'), ('native.example.com','192.0.2.24')]:
+            for name, ip in [('example.com','192.0.2.20'), ('www.example.com','192.0.2.20'), ('exact.test','192.0.2.20'), ('microsoft.test','192.0.2.25'), ('baidu.test','192.0.2.25'), ('myapple.test','192.0.2.22'), ('facebook42.com','192.0.2.23'), ('steam.test','192.0.2.21'), ('native.example.com','192.0.2.24')]:
                 expect(addresses(query(s.port, name)) == [ip], name)
             expect(any(r[1] == 123 for r in query(s.port, 'exact.test')[1]), 'GeoSite TTL action')
             with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:

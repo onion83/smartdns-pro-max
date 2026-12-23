@@ -259,6 +259,10 @@ static int policy_walk_match(void *data, const unsigned char *key, uint32_t len,
 		p->walk->policy_mode = 1;
 		out->flags_resolved = 1;
 		_dns_server_get_rules((unsigned char *)key, len, 0, value, p->walk);
+		/* GeoSite lists are ordered: the first matching line owns this layer.
+		 * Later broad categories must not replace its rule name or actions. */
+		if (p->kind == DNS_MATCH_GEOSITE)
+			return 1;
 	}
 	return 0;
 }

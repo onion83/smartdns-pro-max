@@ -208,10 +208,29 @@ domain-rules /+.allow.bothblock.test/ -a 192.0.2.44
         expect(any(r[0] == 6 for r in query(service.port, 'allow.bothblock.test', 28)[1]), 'IPv4 exception preserves IPv6 block')
         expect(not addresses(query(service.port, 'groupother.test')), '-g does not leak into default')
 
+def geosite_order_checks(root):
+    folder = root / 'rule-order'; folder.mkdir()
+    dat = folder / 'geosite.dat'
+    dat.write_bytes(b''.join(group(tag, [rule(2, domain)]) for tag, domain in [
+        ('microsoft', 'microsoft.test'), ('apple', 'apple.com'),
+        ('category-netdisk-cn', 'netdisk.test'), ('gfw', 'apple.com'),
+        ('geolocation-!cn', 'apple.com')]))
+    isp = 'domain-rules /geosite-db:microsoft,apple,category-netdisk-cn/ -a 192.0.2.11 -rule-name ISP\n'
+    gfw = 'domain-rules /geosite-db:gfw,geolocation-!cn/ -a 192.0.2.12 -rule-name GFW\n'
+    conf = folder / 'smartdns.conf'
+    for ordered, name, address in [(isp + gfw, 'ISP', '192.0.2.11'),
+                                   (gfw + isp, 'GFW', '192.0.2.12')]:
+        conf.write_text(f'geosite-db {dat} 0\nserver 127.0.0.1:9\n' + ordered)
+        result = subprocess.run([str(BIN), '-c', str(conf), '-p', '-', '--check-domain-rule', 'apple.com'],
+                                capture_output=True, text=True, timeout=15)
+        expect(result.returncode == 0 and f'apple.com -> [{name}]' in result.stdout and
+               f'answer: {address}' in result.stdout, ('GeoSite declaration order', result.stdout, result.stderr))
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix='smartdns-geosite-test-') as tmp:
         root = pathlib.Path(tmp)
+        geosite_order_checks(root)
         manual = root / 'manual'; manual.mkdir()
         # Prove the manual matchers don't depend on a loaded or present extension.
         isolated = manual / 'smartdns'
@@ -250,8 +269,8 @@ domain-rules /keyword:order.test/ -a 192.0.2.10
         expect(checked.returncode != 0 and 'unknown category: missing' in checked.stdout + checked.stderr,
                ('missing category must name the failed tag', checked.stdout, checked.stderr))
         config = f'''geosite-db {data} 1
-domain-rules /geosite-db:google,microsoft,baidu/ -a 192.0.2.25
 domain-rules /geosite-db:google/ -a 192.0.2.20 -rr-ttl 123
+domain-rules /geosite-db:google,microsoft,baidu/ -a 192.0.2.25
 domain-rules /geosite-db:steam@cn/ -a 192.0.2.21
 domain-rules /keyword:apple/ -a 192.0.2.22
 domain-rules /regexp:^facebook/ -a 192.0.2.23

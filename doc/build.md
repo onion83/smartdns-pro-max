@@ -34,6 +34,8 @@ docker buildx build --load -f Dockerfile.builder --platform linux/arm64 -t smart
 docker buildx build --load -f Dockerfile.release --platform linux/amd64 -t smartdns-release-amd64 .
 ```
 
+`Dockerfile.builder` 生成的开发镜像不含示例配置和 WebUI 静态文件，启动时需自行挂载配置并指定 `-c /smartdns/conf/smartdns.conf`（示例见根目录 `CODEBUDDY.md`）。
+
 发布镜像的 WebUI 静态文件来自构建上下文的 `www-out/`（已 gitignore）：在
 [smartdns-webui](https://github.com/onion83/smartdns-webui) 仓库 `npm run build` 后，
 把 `out/` 同步到 smartdns 仓库根目录的 `www-out/` 再执行第 3 步。

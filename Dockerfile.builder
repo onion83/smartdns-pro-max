@@ -67,7 +67,8 @@ RUN cd /opt/openssl/lib && \
 # --- Runtime image ---
 # Copy dynamic libraries from builder, install only runtime deps (no -dev)
 FROM alpine:3.25
-RUN apk add --no-cache ca-certificates binutils bind-tools libgcc
+# brotli-libs: libcurl.so.4 (built with brotli support in builder-base) needs libbrotlidec
+RUN apk add --no-cache ca-certificates binutils bind-tools libgcc brotli-libs
 # Copy OpenSSL and curl shared libraries from builder (using .runtime symlinks)
 COPY --from=builder /opt/openssl/lib/libssl.so.runtime /usr/lib/libssl.so
 COPY --from=builder /opt/openssl/lib/libcrypto.so.runtime /usr/lib/libcrypto.so

@@ -36,6 +36,10 @@ docker buildx build --load -f Dockerfile.builder --platform linux/arm64 -t smart
 docker buildx build --load -f Dockerfile.release --platform linux/amd64 -t smartdns-release-amd64 .
 ```
 
+The development image built by `Dockerfile.builder` ships no sample configs or WebUI
+static files; mount your config and pass `-c /smartdns/conf/smartdns.conf` at runtime
+(see `CODEBUDDY.md` for an example).
+
 The release image's WebUI static files come from `www-out/` in the build context
 (git-ignored): run `npm run build` in the
 [smartdns-webui](https://github.com/onion83/smartdns-webui) repo, then sync `out/`

@@ -16,6 +16,7 @@ SmartDNS 是运行在本地的 DNS 服务器：从多个上游并发查询，测
 | **数据库维护** | 设置库与查询日志库分离；在线备份、按保留天数清理、统计重算、VACUUM 压缩 |
 | **配置在线编辑** | WebUI 直接编辑主配置与子配置，多文件切换，保存即时生效 |
 | **稳定性增强** | 持续合并上游修复，并解决 fast_ping 竞态、geosite reload 崩溃等问题 |
+| **新指令和规则** | `-soa-ttl` 自定义 SOA TTL ｜ 域名匹配规则：`/regexp:^test1/` ｜ `/keyword:test2/` |
 | **Docker 多架构** | amd64 / arm64 双架构镜像开箱即用，内嵌示例配置与 WebUI |
 
 ---
@@ -81,6 +82,8 @@ cd smartdns
 - **Geosite 分流**：文本列表通过 `geosite-dat` 引入本地或远程域名、`geosite-set` 多源组合；二进制分类数据库通过 `geosite-db` 加载 V2Ray 风格 `geosite.dat`，底层由独立项目 [libgeosite](https://github.com/onion83/geosite-inspector) 提供解码与分类匹配。`domain-rules /geosite-db:TAG[@ATTR]/` 只按活跃选择器按需加载分类，不把未使用分类灌进内存；`geosite-updater` 定时下载并以 ETag / mtime / crc32 / md5 检测变更，内容有变化才热更新，WebUI 的 `geosite.dat*` 入口可手动检查更新并查看原始/加载统计。语法见 [Geosite 配置说明](doc/geosite-config.md) 与 [GeoSite 数据库与核心域名选择器](doc/geosite-db.md)，设计背景见 [geosite-db 与域名匹配设计备忘](doc/geosite-db-design-memo.md)。
 
 ![Geosite 数据查看器](doc/smartdns-pro-max_geosite-data-viewer.png)
+
+![Geosite 原生数据库](doc/smartdns-pro-max_geosite-data-rawdb.png)
 
 - **配置在线编辑**：WebUI 多文件切换编辑。geosite 数据变更保存即时生效；其他指令修改仍需重启。
 

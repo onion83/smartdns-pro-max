@@ -18,6 +18,7 @@ On top of the upstream, this fork adds:
 | **Rule-chain diagnostics** | Original `--check-domain-rule` CLI and WebUI rule inspector — see at a glance which rule a domain hits and which servers it queries |
 | **Online config editing** | Edit main and sub configuration files directly in the WebUI, with multi-file switching, effective on save |
 | **Stability fixes** | Continuously merges upstream fixes and resolves TCP ping use-after-free, fast_ping race, geosite reload crash, etc. |
+| **New directives and rules** | `-soa-ttl` custom SOA TTL \| domain matching rules: `/regexp:^test1/` \| `/keyword:test2/` |
 | **Multi-arch Docker** | Out-of-the-box dual-architecture release image (sample configs and WebUI baked in), see the [Build Guide](doc/build_en.md) |
 
 ---
@@ -77,6 +78,8 @@ docker run -d --name smartdns-pro-max \
 - **Geosite domain routing**: introduce local lists or remote URLs via `geosite-dat`, combine multiple sources with `geosite-set`, and apply different rules via `domain-rules`. For V2Ray-style binary `geosite.dat`, `geosite-db` delegates decoding and category matching to the standalone [libgeosite](https://github.com/onion83/geosite-inspector) library; `domain-rules /geosite-db:TAG[@ATTR]/` decodes only categories referenced by active selectors instead of loading the whole database. `geosite-updater` downloads automatically on a schedule and detects changes via ETag / mtime / crc32 / md5, hot-reloading only when content changes; the WebUI `geosite.dat*` entry triggers manual checks and displays original/loaded statistics. Each `geosite-dat` can have its own pull interval to fit the update frequency of different lists. Complete syntax in the [Geosite Configuration Guide](doc/geosite-config_en.md), [GeoSite DB and Core Domain Selectors](doc/geosite-db.md), and the [geosite-db Design Memo](doc/geosite-db-design-memo.md) (Chinese)
 
 ![Geosite data viewer](doc/smartdns-pro-max_geosite-data-viewer.png)
+
+![Geosite native database](doc/smartdns-pro-max_geosite-data-rawdb.png)
 
 - **Online config editing**: switch between and edit multiple config files in the WebUI, effective on save. **Limited to geosite data-content changes** — other directives and config modifications still require a restart.
 

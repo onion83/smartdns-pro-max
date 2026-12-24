@@ -1,5 +1,7 @@
 # geosite-db 与域名匹配设计备忘
 
+本文保留初始设计取舍；已实现的配置语法、正则引擎及优先级以 [geosite-db.md](geosite-db.md) 为准。当前 DAT 正则使用 PCRE2，手写 `/regexp:/` 使用 libc POSIX ERE；二者的 `\d` 行为不同。
+
 状态：设计对齐，尚未实现。本文记录已确认语义及待决策项，不改变现有运行行为。
 
 ## 1. 目标和边界
@@ -125,7 +127,7 @@ domain-rules /regexp:^https?://example/ -n free
 
 首版二进制目标需选定参考实现、schema 版本和样本集合，覆盖 full/domain/keyword/regexp 与属性。GeoSite 文本源 include 的展开不属于首版二进制 loader；未来如支持源格式，再处理引用图和循环引用。
 
-正则优先评估 RE2 加 C ABI 包装（内部可依赖 C++）；不能直接宣称与 Go regexp 完全等价。纯 C 依赖若改用其他引擎，必须通过同一差分测试并明确不兼容行为。
+初始方案曾评估 RE2 加 C ABI 包装（内部可依赖 C++）。实际独立库采用 PCRE2；不能把 DAT 正则语法等同于手写 `/regexp:/` 使用的 POSIX ERE，也不能直接宣称与 Go regexp 完全等价。
 
 对文件大小、解码字段长度、规则数量、嵌套、分类/属性数量、正则编译内存与时间设置上限。具体默认值待代表性数据实测后确定，不照搬文本列表的限制。
 

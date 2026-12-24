@@ -58,7 +58,7 @@ geosite-updater 300 -data-dir /smartdns/data -diff-algo crc32 \
                   -http-retry 3 -http-retry-intval 3
 ```
 
-省略 `interval` 时为默认 300 秒；`geosite-db` 未单独指定间隔时同样沿用该默认值。
+首次省略 `interval` 时为默认 300 秒；如果此前已有 `geosite-updater` 声明，则保留它设置的间隔。重复声明只覆盖本次明确给出的选项，其他选项保留原值；建议只配置一次。`geosite-db` 未单独指定间隔时沿用解析到该指令时的全局默认间隔。
 主循环每 5 秒触发一次调度，因此任何间隔的实际检查粒度至少约 5 秒。
 
 ---
@@ -202,6 +202,7 @@ geosite-db <file-or-url> [interval]
 | `interval` | 后台检查间隔（秒），省略时沿用 `geosite-updater` 的默认间隔；`0` 表示只在启动时加载 |
 
 - 只允许一条 `geosite-db` 声明；相对文件名以 `geosite-updater -data-dir` 为基准（默认 `./data`）。
+- 第二条 `geosite-db` 会使配置加载失败，不会合并或加载第二份 DAT。Web UI 保存配置时会先用 C 主程序校验候选，失败则显示错误且不替换原文件；直接编辑磁盘文件后可运行 `smartdns -t -c 配置文件` 检查。
 - URL 源的本地缓存固定为 `{data-dir}/geosite-db.dat`；无缓存时启动会同步下载，之后复用
   `geosite-updater` 的 HTTP 超时、重试、ETag、User-Agent 参数。URL 源要求编译启用 libcurl。
 - 二进制源大小上限 128 MiB（文本列表为 64 MiB）；它与旧 `geosite-dat` 文本源分开保存，
@@ -347,6 +348,8 @@ domain-rules /keyword:test2/ -address 127.0.0.2
 
 > `keyword:` / `regexp:` 是选择器前缀，不要写成 `keyworkd:` / `regex:`；后者会被当作
 > 普通域名字符串，不会报错但规则不生效。
+
+手写 `/regexp:/` 使用 POSIX ERE：支持 `(...)`、`\.`、`{2}`，但 `\d` 按字面 `d` 匹配，数字请用 `[0-9]`。GeoSite DAT 内的正则由 PCRE2 处理，支持 `\d`；两种正则不能直接互换。实测结果与示例见 [geosite-db.md](geosite-db.md)。
 
 ---
 

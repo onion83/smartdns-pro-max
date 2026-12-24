@@ -2,6 +2,8 @@
 
 状态：设计备忘（保留设计阶段的原始记录与语义约定）。核心功能已实现并以按需加载方式集成到 SmartDNS；实际配置、构建、优先级与热更新行为以 [Geosite 配置说明](geosite-config.md) 和 [GeoSite 数据库与核心域名选择器](geosite-db.md) 为准。
 
+正则引擎已确定：DAT 内使用 PCRE2，手写 `/regexp:/` 使用 libc POSIX ERE；`\d` 在两者中的行为不同。
+
 独立库项目：[geosite-inspector / libgeosite](https://github.com/onion83/geosite-inspector)。
 
 ## 1. 目标和边界
@@ -127,7 +129,7 @@ domain-rules /regexp:^https?://example/ -n free
 
 首版二进制目标需选定参考实现、schema 版本和样本集合，覆盖 full/domain/keyword/regexp 与属性。GeoSite 文本源 include 的展开不属于首版二进制 loader；未来如支持源格式，再处理引用图和循环引用。
 
-正则优先评估 RE2 加 C ABI 包装（内部可依赖 C++）；不能直接宣称与 Go regexp 完全等价。纯 C 依赖若改用其他引擎，必须通过同一差分测试并明确不兼容行为。
+设计阶段曾评估 RE2 加 C ABI 包装（内部可依赖 C++）。实际独立库采用 PCRE2；不能把 DAT 正则语法等同于手写 `/regexp:/` 的 POSIX ERE，也不能直接宣称与 Go regexp 完全等价。
 
 对文件大小、解码字段长度、规则数量、嵌套、分类/属性数量、正则编译内存与时间设置上限。具体默认值待代表性数据实测后确定，不照搬文本列表的限制。
 

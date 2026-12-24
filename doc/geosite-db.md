@@ -35,9 +35,11 @@ domain-rules /regexp:^facebook/ -n free
 
 也支持 `geosite-db /absolute/path/geosite.dat 300`。相对文件名以 geosite-updater 的 data-dir 为基准，默认 `./data`（SmartDNS 的工作目录按其原有启动逻辑确定）。只允许一个数据库声明；省略间隔时沿用 geosite-updater 默认间隔，0 表示只在启动时加载。现有主循环每 5 秒触发调度，因此检查粒度至少约 5 秒。
 
+`geosite-updater` 可以出现多次：后面的声明更新它明确给出的全局选项，未写的选项保留此前值；默认间隔也只在该次声明给出时更新。建议只声明一次，并放在相关 `geosite-dat` 与 `geosite-db` 之前，避免路径和间隔依赖声明顺序。`geosite-db` 只能声明一次；第二次会使配置加载失败，不会合并或加载另一份 DAT。Web UI 保存配置时先调用 C 主程序校验候选，失败则显示错误并保留原文件；直接修改磁盘文件不会自动校验，可运行 `smartdns -t -c 配置文件` 检查。
+
 分类选择器接受 `tag`、`tag@attribute`，也接受逗号分隔的多个选择器。多分类为 OR：任意一个命中即执行同一条规则的动作，规则优先级仍按整条配置计算。分类名 ASCII 转小写，属性名保持原样；空项属于语法错误。数据库内 full/domain/keyword/regexp 全部参与成员判断。任一分类或属性不存在都会使启动/候选更新失败，不会静默忽略。Web UI 保存配置时调用 C 主程序校验候选；缺失分类会在页面报出名称，原文件保留。可先用独立 CLI 查看分类。二进制源与旧 `geosite-dat/geosite-set` 文本源分开保存，不进入旧文本编辑/替换接口。
 
-手工 keyword 是 ASCII 不区分大小写子串。手工 regexp 使用核心 libc POSIX ERE，配置时编译，查询时 regexec；不加载 libgeosite、不需要 DAT。它不是 PCRE2/Go regexp，不能使用 `(?:...)`、前后向断言或反向引用；常用写法示例 `^facebook[0-9]+[.]com$`。输入为 DNS 域名，支持原有 IDNA 转换后的 ASCII 域名。选择器最长 1024 字节，最多 4096 个不同表达式。
+手工 keyword 是 ASCII 不区分大小写子串。手工 regexp 使用核心 libc POSIX ERE，配置时编译，查询时 regexec；不加载 libgeosite、不需要 DAT。它不是 PCRE2/Go regexp，不能使用 `(?:...)`、前后向断言或反向引用；支持分组 `(...)`、转义点 `\.` 和 `{2}` 重复，但 `\d` **不是**数字类，数字应写成 `[0-9]`。实测 `^bar\d{2}\.example\.com$` 不匹配 `bar42.example.com`，却匹配 `bardd.example.com`；`^foo[0-9]{2}\.example\.com$` 可匹配 `foo42.example.com`。GeoSite DAT 内的 regexp 则由 libgeosite 的 PCRE2 处理，支持 `\d`，实测 `^img\d{2}\.example\.com$` 匹配 `img42.example.com`。输入为 DNS 域名，支持原有 IDNA 转换后的 ASCII 域名。选择器最长 1024 字节，最多 4096 个不同表达式。
 
 `/` 仍是配置分隔符，不新增转义约定。`/regexp:^https?://example/`、空表达式、协议/端口形式直接报配置语法错误。正则自身的元字符合法；普通关键词只接受 ASCII 字母、数字、点、连字符和下划线。
 

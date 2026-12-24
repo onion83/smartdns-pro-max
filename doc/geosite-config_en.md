@@ -46,7 +46,7 @@ geosite-updater [interval] [options...]
 ### Example
 
 ```conf
-geosite-updater 300 -data-dir /smartdns/data -diff-algo crc32 \
+geosite-updater 300 -data-dir /smartdns/geosite -diff-algo crc32 \
                   -http-use-etag yes -http-timeout 10 \
                   -http-retry 3 -http-retry-intval 3
 ```
@@ -131,7 +131,7 @@ xn--nxasmq6b.com      # Punycode domain (auto-converted from UTF-8)
 
 ```conf
 # Local file, checked for changes every 30 seconds
-geosite-dat tencent /smartdns/data/tencent.list 30
+geosite-dat tencent /smartdns/geosite/tencent.list 30
 
 # Bare filename, looked up automatically under data-dir
 geosite-dat google google.list
@@ -167,8 +167,8 @@ geosite-set <set-name> <dat1> [dat2] [dat3] ...
 
 ```conf
 # Define data sources
-geosite-dat tencent /smartdns/data/tencent.list
-geosite-dat sina /smartdns/data/sina.list
+geosite-dat tencent /smartdns/geosite/tencent.list
+geosite-dat sina /smartdns/geosite/sina.list
 geosite-dat google google.list
 
 # Combine into sets
@@ -214,11 +214,11 @@ server 8.8.8.8   -g free -e
 server 119.29.29.29 -g default
 
 # Global update settings
-geosite-updater 300 -data-dir /smartdns/data -diff-algo crc32 \
+geosite-updater 300 -data-dir /smartdns/geosite -diff-algo crc32 \
                   -http-use-etag yes -http-timeout 10 -http-retry 3
 
 # Data source definitions
-geosite-dat tencent /smartdns/data/tencent.list 30
+geosite-dat tencent /smartdns/geosite/tencent.list 30
 geosite-dat sina    ./sina.list 30
 geosite-dat gfw     https://raw.githubusercontent.com/.../gfw.list 60
 geosite-dat openai  https://raw.githubusercontent.com/.../openai.list

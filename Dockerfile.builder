@@ -66,7 +66,7 @@ RUN cd /opt/openssl/lib && \
 
 # --- Runtime image ---
 # Copy dynamic libraries from builder, install only runtime deps (no -dev)
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates binutils bind-tools libgcc
 # Copy OpenSSL and curl shared libraries from builder (using .runtime symlinks)
 COPY --from=builder /opt/openssl/lib/libssl.so.runtime /usr/lib/libssl.so
@@ -102,6 +102,9 @@ COPY --from=builder /build/src/smartdns /usr/sbin/smartdns
 COPY --from=builder /opt/geosite/lib/libgeosite.so /usr/lib/libgeosite.so
 COPY --from=builder /opt/geosite/share/licenses/libgeosite/LICENSE /usr/share/licenses/libgeosite/LICENSE
 COPY --from=builder /build/plugin/smartdns-ui/target/smartdns_ui.so /usr/lib/smartdns/smartdns_ui.so
+# examples/conf/smartdns.conf loads `plugin /smartdns/smartdns_ui.so`
+COPY --from=builder /build/plugin/smartdns-ui/target/smartdns_ui.so /smartdns/smartdns_ui.so
+RUN mkdir -p /smartdns/conf /smartdns/db /smartdns/cache /smartdns/geosite /smartdns/www
 
 # Copy openssl and curl binaries from builder for debugging
 COPY --from=builder /opt/openssl/bin/openssl /usr/bin/openssl

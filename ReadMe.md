@@ -28,18 +28,20 @@ SmartDNS 是运行在本地的 DNS 服务器：从多个上游并发查询，测
 ```shell
 docker run -d \
   --name smartdns-pro-max \
-  --restart on-failure \
+  --restart always \
   -p 53:53/udp \
   -p 6080:6080/tcp \
-  -v smartdns-data:/smartdns/data \
+  -v smartdns-conf:/smartdns/conf \
   -v smartdns-db:/smartdns/db \
-  -v smartdns-conf:/etc/smartdns \
+  -v smartdns-cache:/smartdns/cache \
+  -v smartdns-geosite:/smartdns/geosite \
+  -v smartdns-www:/smartdns/www \
   ghcr.io/onion83/smartdns-pro-max:latest
 ```
 
 1. 设备 DNS 指向运行 Docker 的主机 IP 即可解析；
 2. 浏览器打开 `http://<主机IP>:6080` 进入 WebUI，默认 `admin` / `password`，**登录后立即改密码**；
-3. 镜像内置 geosite 分流示例配置，首次启动自动下载订阅数据；配置存在 `smartdns-conf` 卷中，升级重建不丢失（新示例配置不会覆盖卷中已有配置）；
+3. 镜像内置 geosite 分流示例配置，首次启动自动下载订阅数据到 `smartdns-geosite` 卷；配置存在 `smartdns-conf` 卷中，升级重建不丢失（新示例配置不会覆盖卷中已有配置）；
 4. 其他标签：`latest-amd64` / `latest-arm64`（锁定架构）、`<YYMMDD>`（锁定版本）；端口被占用可自由映射，如 `-p 1053:53/udp`。
 
 升级：`docker pull` 后用相同参数重建容器即可。
@@ -58,12 +60,11 @@ docker run -d \
 `arch` 为 amd64 / arm64；`libc` 为 glibc（Debian / Ubuntu 等）或 musl（Alpine / OpenWrt 等），**按目标系统选择、不能混用**。包内已静态链入 OpenSSL / libcurl / zlib，仅依赖系统 libc 与 `libgcc_s`。
 
 ```shell
-tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz
-cd smartdns
-./smartdns -f -c conf/smartdns.conf
+sudo tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz -C /
+/smartdns/smartdns -f -R -c /smartdns/conf/smartdns.conf
 ```
 
-示例配置默认是 Docker 路径，启动前按本机修改 `data-dir`、`cache-file`、`smartdns-ui.www-root`、`plugin` 路径与 `geosite-updater -data-dir`。WebUI 在 `http://<主机IP>:6080`，默认 `admin` / `password`。
+示例配置使用 `/smartdns` 下的绝对路径，启动前按本机修改 `conf-file`、`data-dir`、`cache-file`、`smartdns-ui.www-root`、`plugin` 路径与 `geosite-updater -data-dir`。WebUI 在 `http://<主机IP>:6080`，默认 `admin` / `password`。
 
 **从原版升级**：配置与目录布局与原版兼容，用发布包的 `smartdns` 二进制覆盖原文件即可，配置、数据、启动方式全部沿用；需要 WebUI 再补 `smartdns_ui.so` 与 `www/`。deb / apk 原生包 CI 尚未完成，可先用原版官方包安装再覆盖二进制。
 

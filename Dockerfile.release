@@ -3,9 +3,9 @@
 # /opt/openssl and /opt/curl from the builder base — no shared libs needed
 # (except libgcc_s.so.1 for backtrace/unwind support).
 #
-# Includes example configuration files from examples/conf, installed to
-# /etc/smartdns/ (main config) and /etc/smartdns/conf/ (sub-configs, loaded
-# via `conf-file conf/*.conf` relative to the main config directory).
+# Includes example configuration files from examples/conf, installed under
+# /smartdns/conf/ (main config + sub-configs, loaded via absolute
+# `conf-file /smartdns/conf/*.conf`).
 #
 # Architecture selection (TARGETARCH):
 #   - buildx: set automatically, just pass --platform linux/amd64 or linux/arm64
@@ -25,9 +25,11 @@
 #            -t smartdns-release-arm64 .
 #
 # Run:
-#   docker run -d --name smartdns-pro-max -p 53:53/udp -p 53:53 -p 6080:6080 \
-#     -v smartdns-data:/smartdns/data -v smartdns-db:/smartdns/db \
-#     -v smartdns-www:/smartdns/www -v smartdns-conf:/etc/smartdns \
+#   docker run -d --name smartdns-pro-max --restart always \
+#     -p 53:53/udp -p 53:53 -p 6080:6080 \
+#     -v smartdns-conf:/smartdns/conf -v smartdns-db:/smartdns/db \
+#     -v smartdns-cache:/smartdns/cache -v smartdns-geosite:/smartdns/geosite \
+#     -v smartdns-www:/smartdns/www \
 #     smartdns-release-amd64
 
 ARG TARGETARCH
@@ -74,7 +76,7 @@ RUN chmod 755 /build/src/smartdns /build/plugin/smartdns-ui/target/smartdns_ui.s
     echo "=== OK ==="
 
 # --- Runtime image ---
-FROM alpine:3.24
+FROM alpine:3.25
 # Minimal runtime deps only:
 #   libgcc          — libgcc_s.so.1, hard DT_NEEDED of both the binary and
 #                     the UI plugin (backtrace/unwind support)
@@ -85,12 +87,12 @@ RUN apk add --no-cache ca-certificates libgcc
 
 COPY --from=builder /build/src/smartdns /usr/sbin/smartdns
 COPY --from=builder /opt/geosite/share/licenses/libgeosite/LICENSE /usr/share/licenses/libgeosite/LICENSE
-COPY --from=builder /build/plugin/smartdns-ui/target/smartdns_ui.so /usr/lib/smartdns/smartdns_ui.so
+COPY --from=builder /build/plugin/smartdns-ui/target/smartdns_ui.so /smartdns/smartdns_ui.so
 
-# Default configuration: examples/conf/smartdns.conf as the main config,
-# remaining files under conf/ (loaded via `conf-file conf/*.conf`)
-COPY --from=builder /build/examples/conf/smartdns.conf /etc/smartdns/smartdns.conf
-COPY --from=builder /build/examples/conf/ /etc/smartdns/conf/
+# Default configuration: all example configs (main + sub-configs) under
+# /smartdns/conf/ (loaded via `conf-file /smartdns/conf/*.conf`)
+COPY --from=builder /build/examples/conf/smartdns.conf /smartdns/conf/smartdns.conf
+COPY --from=builder /build/examples/conf/ /smartdns/conf/
 
 # WebUI static files (Next.js static export of smartdns-webui).
 # Staged at www-out/ in the build context (git-ignored); rebuild with
@@ -98,21 +100,33 @@ COPY --from=builder /build/examples/conf/ /etc/smartdns/conf/
 COPY www-out/ /smartdns/www/
 
 # Persistent data directories:
-#   /smartdns/data   — geosite subscription cache (-data-dir of geosite-updater)
-#   /smartdns/db     — plugin database (data-dir) + persistent DNS cache file
-#   /smartdns/www    — WebUI static files (smartdns-ui.www-root, mount to override)
-#   /etc/smartdns    — configuration; seeded from the baked-in example configs
-#                      on first run, so WebUI edits survive container recreation
-#                      (upgrades never overwrite an existing volume's config —
-#                      diff manually if a new image ships new examples)
+#   /smartdns/conf    — configuration (main + sub-configs); seeded from the
+#                       baked-in example configs on first run, so WebUI edits
+#                       survive container recreation (upgrades never overwrite
+#                       an existing volume's config — diff manually if a new
+#                       image ships new examples)
+#   /smartdns/db      — plugin database (data-dir)
+#   /smartdns/cache   — persistent DNS cache file (cache-file)
+#   /smartdns/geosite — geosite subscription cache (geosite-updater -data-dir),
+#                       pre-seeded with geosite-db.dat for cold start
+#   /smartdns/www     — WebUI static files (smartdns-ui.www-root, mount to override)
 # (chmod of binaries already done in the builder stage to avoid duplicating
 # them into an extra image layer here)
-RUN mkdir -p /smartdns/data /smartdns/db /smartdns/www
+RUN mkdir -p /smartdns/conf /smartdns/db /smartdns/cache /smartdns/geosite /smartdns/www
 
-VOLUME ["/smartdns/data", "/smartdns/db", "/smartdns/www", "/etc/smartdns"]
+# Pre-seed the binary geosite database so first boot does not have to wait for
+# a subscription download (geosite-db reads the existing file at startup).
+# A fresh named volume on /smartdns/geosite inherits this file automatically.
+RUN wget -q -T 30 -t 3 -O /smartdns/geosite/geosite-db.dat \
+      https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat && \
+    test -s /smartdns/geosite/geosite-db.dat && \
+    chmod 644 /smartdns/geosite/geosite-db.dat && \
+    ls -lh /smartdns/geosite/geosite-db.dat
+
+VOLUME ["/smartdns/conf", "/smartdns/db", "/smartdns/cache", "/smartdns/geosite", "/smartdns/www"]
 
 EXPOSE 53/udp 53/tcp 6080/tcp
 
 WORKDIR /smartdns
 
-ENTRYPOINT ["/usr/sbin/smartdns", "-f", "-R", "-c", "/etc/smartdns/smartdns.conf"]
+ENTRYPOINT ["/usr/sbin/smartdns", "-f", "-R", "-c", "/smartdns/conf/smartdns.conf"]

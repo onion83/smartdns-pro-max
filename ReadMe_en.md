@@ -28,11 +28,13 @@ On top of the upstream, this fork adds:
 The image is a multi-arch manifest: `docker pull` automatically matches amd64 / arm64, no architecture pinning needed:
 
 ```shell
-docker run -d --name smartdns-pro-max \
+docker run -d --name smartdns-pro-max --restart always \
   -p 53:53/udp -p 53:53 -p 6080:6080 \
-  -v smartdns-data:/smartdns/data \
+  -v smartdns-conf:/smartdns/conf \
   -v smartdns-db:/smartdns/db \
-  -v smartdns-conf:/etc/smartdns \
+  -v smartdns-cache:/smartdns/cache \
+  -v smartdns-geosite:/smartdns/geosite \
+  -v smartdns-www:/smartdns/www \
   ghcr.io/onion83/smartdns-pro-max:latest
 ```
 
@@ -41,9 +43,9 @@ docker run -d --name smartdns-pro-max \
    **change it immediately under "Settings → Change Password"** after the first login
    (or customize via the `smartdns-ui.user` / `smartdns-ui.password` config options);
 3. The image ships the geosite routing sample configs (`examples/conf`); subscription
-   data is downloaded into the `/smartdns/data` volume on first start. The WebUI static
+   data is downloaded into the `/smartdns/geosite` volume on first start. The WebUI static
    files are baked into the image — no separate deployment needed;
-4. **Config persistence**: `/etc/smartdns` is a volume too — it is seeded with the
+4. **Config persistence**: `/smartdns/conf` is a volume too — it is seeded with the
    example configs on first run, and everything you edit in the WebUI afterwards
    lives in the `smartdns-conf` volume, surviving image upgrades and container
    recreation. Note that sample configs shipped by a newer image never overwrite
@@ -113,17 +115,16 @@ Download the latest `Release-YYMMDD` tarball from [GitHub Releases](https://gith
 `arch` is `amd64` / `arm64`; `libc` is `glibc` (Debian / Ubuntu / CentOS, etc.) or `musl` (Alpine / OpenWrt, etc.). **Pick the one matching the target system's libc; they are not interchangeable** — OpenSSL / libcurl / zlib are linked statically, leaving only the system libc and `libgcc_s`.
 
 ```shell
-tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz
-cd smartdns
-./smartdns -f -c conf/smartdns.conf
+sudo tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz -C /
+/smartdns/smartdns -f -R -c /smartdns/conf/smartdns.conf
 ```
 
-`conf/smartdns.conf` (from `examples/conf/smartdns.conf`) uses Docker paths by default; **adjust before starting**:
+`conf/smartdns.conf` (from `examples/conf/smartdns.conf`) uses absolute `/smartdns` paths by default; **adjust before starting** if you extract elsewhere:
 
-- `data-dir`, `cache-file`: point to writable local paths (e.g. `/var/lib/smartdns`, `/var/lib/smartdns/smartdns.cache`); relative paths resolve against `conf/`;
-- `smartdns-ui.www-root`: point to the extracted `www` directory (e.g. `../www` or an absolute path);
-- `plugin smartdns_ui.so`: bare names are only looked up in system plugin directories and `conf/`, so change it to the real path (e.g. `../smartdns_ui.so` or `/opt/smartdns/smartdns_ui.so`);
-- `geosite-updater -data-dir` in `conf/geosite.conf`: change to a writable absolute directory.
+- `conf-file`, `data-dir`, `cache-file`: absolute paths point under `/smartdns/`; relative paths resolve against `conf/`;
+- `smartdns-ui.www-root`: point to the extracted `www` directory (e.g. `/smartdns/www`);
+- `plugin /smartdns/smartdns_ui.so`: point to the real plugin path;
+- `geosite-updater -data-dir` in `conf/geosite-db.conf` / `conf/geosite-list.conf`: change to a writable absolute directory (e.g. `/smartdns/geosite`).
 
 The WebUI listens on `http://<host-ip>:6080`, default `admin` / `password`.
 

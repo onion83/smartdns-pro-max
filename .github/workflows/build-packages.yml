@@ -9,7 +9,8 @@
 # Layout inside every tarball (top folder "smartdns/"):
 #   plain: smartdns/smartdns
 #   ui:    smartdns/smartdns, smartdns/smartdns_ui.so, smartdns/www/,
-#          smartdns/conf/  (example configs from examples/conf)
+#          smartdns/conf/  (example configs from examples/conf),
+#          smartdns/db/, smartdns/cache/, smartdns/geosite/
 #
 # The www frontend is platform-independent, so it is built ONCE in the
 # "www" job from the separate onion83/smartdns-webui project (Next.js
@@ -138,7 +139,7 @@ jobs:
             libc: glibc
           - label: linux-x86_64-musl
             runner: ubuntu-24.04
-            container: alpine:3.24
+            container: alpine:3.25
             kind: musl
             arch: amd64
             libc: musl
@@ -338,7 +339,7 @@ jobs:
           file src/smartdns plugin/smartdns-ui/target/smartdns_ui.so
           ldd src/smartdns || true
           check_needed src/smartdns
-          mkdir -p stage-ui/smartdns/www
+          mkdir -p stage-ui/smartdns/www stage-ui/smartdns/db stage-ui/smartdns/cache stage-ui/smartdns/geosite
           cp src/smartdns plugin/smartdns-ui/target/smartdns_ui.so stage-ui/smartdns/
           cp "$GEOSITE_LICENSE" stage-ui/smartdns/LICENSE-libgeosite
           cp -r www-out/. stage-ui/smartdns/www/
@@ -467,7 +468,7 @@ jobs:
           make WITH_UI=1 WITH_GEOSITE_DB=1 GEOSITE_LINK=static OPTIMIZE_SIZE=1 STATIC_DEPS=1 -j"$(nproc)"
           file src/smartdns plugin/smartdns-ui/target/smartdns_ui.so
           check_needed src/smartdns
-          mkdir -p stage-ui/smartdns/www
+          mkdir -p stage-ui/smartdns/www stage-ui/smartdns/db stage-ui/smartdns/cache stage-ui/smartdns/geosite
           cp src/smartdns plugin/smartdns-ui/target/smartdns_ui.so stage-ui/smartdns/
           cp "$GEOSITE_LICENSE" stage-ui/smartdns/LICENSE-libgeosite
           cp -r www-out/. stage-ui/smartdns/www/
@@ -481,7 +482,7 @@ jobs:
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/work" -w /work \
             -e PKG_PLAIN -e PKG_UI \
-            alpine:3.24 sh -e /work/inside-build.sh
+            alpine:3.25 sh -e /work/inside-build.sh
           # Hand a container-built bindgen back to the host cache path
           # so the actions/cache post-step can save it for next time.
           mkdir -p "$HOME/.cargo/bin"
@@ -643,8 +644,24 @@ jobs:
           #    (the container always binds :53 inside its own network
           #    namespace, so no host port-53 conflict is possible)
           sudo apt-get update -qq && sudo apt-get install -y -qq dnsutils >/dev/null
-          docker run --rm -d --name smoke \
-            -p 16080:6080 -p 16053:53/udp "${IMAGE}:${DATE}-${{ matrix.arch }}"
+          docker run -d --name smoke --restart always \
+            -p 16080:6080 -p 16053:53/udp \
+            -v smoke-conf:/smartdns/conf \
+            -v smoke-db:/smartdns/db \
+            -v smoke-cache:/smartdns/cache \
+            -v smoke-geosite:/smartdns/geosite \
+            -v smoke-www:/smartdns/www \
+            "${IMAGE}:${DATE}-${{ matrix.arch }}"
+          # Verify the /smartdns layout matches examples/conf paths
+          docker exec smoke sh -c '
+            test -f /smartdns/conf/smartdns.conf &&
+            test -f /smartdns/conf/geosite-db.conf &&
+            test -f /smartdns/smartdns_ui.so &&
+            test -f /smartdns/www/index.html &&
+            test -d /smartdns/db &&
+            test -d /smartdns/cache &&
+            test -d /smartdns/geosite
+          '
           ok=0
           for i in $(seq 1 20); do
             # curl the PUBLISHED host port (16080), not 6080

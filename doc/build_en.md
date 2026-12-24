@@ -41,16 +41,18 @@ into `www-out/` at the smartdns repo root before step 3.
 ## Running the Release Image
 
 ```shell
-docker run -d --name smartdns-pro-max -p 53:53/udp -p 53:53 -p 6080:6080 \
-  -v smartdns-data:/smartdns/data -v smartdns-db:/smartdns/db \
+docker run -d --name smartdns-pro-max --restart always \
+  -p 53:53/udp -p 53:53 -p 6080:6080 \
+  -v smartdns-conf:/smartdns/conf -v smartdns-db:/smartdns/db \
+  -v smartdns-cache:/smartdns/cache -v smartdns-geosite:/smartdns/geosite \
   -v smartdns-www:/smartdns/www \
-  -v smartdns-conf:/etc/smartdns \
   smartdns-release-amd64
 ```
 
-- Volumes: `/smartdns/data` (geosite subscriptions), `/smartdns/db` (database + DNS
-  cache), `/smartdns/www` (WebUI static files), `/etc/smartdns` (configuration, seeded
-  with the sample configs on first run)
+- Volumes: `/smartdns/conf` (main + sub-configs, seeded with the sample configs on
+  first run), `/smartdns/db` (plugin database), `/smartdns/cache` (DNS cache file),
+  `/smartdns/geosite` (geosite subscription cache), `/smartdns/www` (WebUI static
+  files); the plugin `/smartdns/smartdns_ui.so` is baked into the image
 - Persistence and upgrade semantics: see "Quick Start" item 4 in the main README
 
 ## Architecture Selection (TARGETARCH)

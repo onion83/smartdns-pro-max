@@ -39,15 +39,18 @@ docker buildx build -f Dockerfile.release --platform linux/amd64 -t smartdns-rel
 ## 运行发布镜像
 
 ```shell
-docker run -d --name smartdns-pro-max -p 53:53/udp -p 53:53 -p 6080:6080 \
-  -v smartdns-data:/smartdns/data -v smartdns-db:/smartdns/db \
+docker run -d --name smartdns-pro-max --restart always \
+  -p 53:53/udp -p 53:53 -p 6080:6080 \
+  -v smartdns-conf:/smartdns/conf -v smartdns-db:/smartdns/db \
+  -v smartdns-cache:/smartdns/cache -v smartdns-geosite:/smartdns/geosite \
   -v smartdns-www:/smartdns/www \
-  -v smartdns-conf:/etc/smartdns \
   smartdns-release-amd64
 ```
 
-- 数据卷：`/smartdns/data`（geosite 订阅）、`/smartdns/db`（数据库 + DNS 缓存）、
-  `/smartdns/www`（WebUI 静态文件）、`/etc/smartdns`（配置，首次运行自动灌入示例）
+- 数据卷：`/smartdns/conf`（主配置 + 子配置，首次运行自动灌入示例）、
+  `/smartdns/db`（插件数据库）、`/smartdns/cache`（DNS 缓存文件）、
+  `/smartdns/geosite`（geosite 订阅缓存）、`/smartdns/www`（WebUI 静态文件）；
+  插件 `/smartdns/smartdns_ui.so` 由镜像内置
 - 持久化与升级语义见主 README「快速体验」第 4 条
 
 ## 架构选择（TARGETARCH）

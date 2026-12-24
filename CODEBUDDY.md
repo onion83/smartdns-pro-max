@@ -47,7 +47,7 @@ docker buildx build -f Dockerfile.release --platform linux/arm64 \
 三份 Dockerfile 均双架构（amd64/arm64）：
 - `Dockerfile.builder-base`：musl 工具链、Rust + bindgen、静态 OpenSSL/libcurl（/opt），每架构一次
 - `Dockerfile.builder`：动态链接二进制 + UI 插件，运行层仅 ca-certificates/binutils/bind-tools
-- `Dockerfile.release`：全静态发布镜像（~33MB），内嵌 `examples/conf` 示例配置（/etc/smartdns）与 WebUI 静态文件（/smartdns/www），运行层仅 ca-certificates + libgcc
+- `Dockerfile.release`：全静态发布镜像（~33MB），内嵌 `examples/conf` 示例配置（/smartdns/conf）、插件（/smartdns/smartdns_ui.so）与 WebUI 静态文件（/smartdns/www），运行层仅 ca-certificates + libgcc
 
 **注意**:
 - 每次 Docker 构建前建议删除 Rust 插件 target 目录避免缓存问题（`Dockerfile.release` 已内置此步骤）：
@@ -62,14 +62,16 @@ rm -rf plugin/smartdns-ui/target
 **Docker Run:**
 ```bash
 docker stop $(docker ps -q --filter ancestor=smartdns-dynamic-arm64) 2>/dev/null
+docker rm -f smartdns-arm64-test 2>/dev/null
 
-docker run --rm -d --name smartdns-arm64-test \
-    -v /Users/onion/C/smartdns/examples/conf/smartdns.conf:/etc/smartdns/smartdns.conf \
-    -v /Users/onion/C/smartdns/examples/conf:/etc/smartdns/conf \
-    -v /Users/onion/C/smartdns/data:/smartdns/data \
-    -v /tmp/smartdns-lib:/var/lib/smartdns \
+docker run -d --name smartdns-arm64-test --restart always \
+    -v /Users/onion/C/smartdns/examples/conf:/smartdns/conf \
+    -v /Users/onion/C/smartdns/data:/smartdns/geosite \
+    -v /Users/onion/C/smartdns/www-out:/smartdns/www \
+    -v smartdns-db:/smartdns/db \
+    -v smartdns-cache:/smartdns/cache \
     -p 53:53/udp -p 53:53 -p 6080:6080 \
-    smartdns-dynamic-arm64 smartdns -f -x
+    smartdns-dynamic-arm64 smartdns -f -x -c /smartdns/conf/smartdns.conf
 ```
 
 **x86_64 镜像**（仅在需要 x86 环境时使用）:
@@ -189,7 +191,7 @@ npm run lint             # ESLint
 - Supports `conf-file` directive to include sub-configs
 - Geosite: `geosite-dat <name> <path-or-url>` — path can be local file or URL
 
-**Geodata Directory:** `/smartdns/data/` — stores downloaded geosite files, cache for remote URLs
+**Geodata Directory:** `/smartdns/geosite/` — stores downloaded geosite files, cache for remote URLs
 
 ### Memory Management Across FFI
 

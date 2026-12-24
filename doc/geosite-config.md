@@ -53,7 +53,7 @@ geosite-updater [interval] [options...]
 ### 示例
 
 ```conf
-geosite-updater 300 -data-dir /smartdns/data -diff-algo crc32 \
+geosite-updater 300 -data-dir /smartdns/geosite -diff-algo crc32 \
                   -http-use-etag yes -http-timeout 10 \
                   -http-retry 3 -http-retry-intval 3
 ```
@@ -138,7 +138,7 @@ xn--nxasmq6b.com      # Punycode 域名（自动从 UTF-8 转换）
 
 ```conf
 # 本地文件，30 秒检测一次变更
-geosite-dat tencent /smartdns/data/tencent.list 30
+geosite-dat tencent /smartdns/geosite/tencent.list 30
 
 # 纯文件名，自动在 data-dir 下查找
 geosite-dat google google.list
@@ -174,8 +174,8 @@ geosite-set <set-name> <dat1> [dat2] [dat3] ...
 
 ```conf
 # 定义数据源
-geosite-dat tencent /smartdns/data/tencent.list
-geosite-dat sina /smartdns/data/sina.list
+geosite-dat tencent /smartdns/geosite/tencent.list
+geosite-dat sina /smartdns/geosite/sina.list
 geosite-dat google google.list
 
 # 组合集合
@@ -220,11 +220,11 @@ geosite-db <file-or-url> [interval]
 ### 示例
 
 ```conf
-geosite-updater 21600 -data-dir /smartdns/data -http-use-etag yes -http-timeout 10
+geosite-updater 21600 -data-dir /smartdns/geosite -http-use-etag yes -http-timeout 10
 geosite-db https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat 86400
 
 # 本地 DAT 文件，300 秒检查一次
-# geosite-db /smartdns/data/geosite.dat 300
+# geosite-db /smartdns/geosite/geosite.dat 300
 ```
 
 ---
@@ -302,11 +302,11 @@ server 8.8.8.8   -g free -e
 server 119.29.29.29 -g default
 
 # 全局更新配置
-geosite-updater 300 -data-dir /smartdns/data -diff-algo crc32 \
+geosite-updater 300 -data-dir /smartdns/geosite -diff-algo crc32 \
                   -http-use-etag yes -http-timeout 10 -http-retry 3
 
 # 数据源定义
-geosite-dat tencent /smartdns/data/tencent.list 30
+geosite-dat tencent /smartdns/geosite/tencent.list 30
 geosite-dat sina    ./sina.list 30
 geosite-dat gfw     https://raw.githubusercontent.com/.../gfw.list 60
 geosite-dat openai  https://raw.githubusercontent.com/.../openai.list
@@ -332,7 +332,7 @@ domain-rules /geosite-set:ad-services/ -n cn -address 127.0.0.1
 以下对应 `examples/conf/geosite-db.conf`，主配置用 `conf-file conf/geosite-db.conf` 引入：
 
 ```conf
-geosite-updater 21600 -data-dir /smartdns/data -diff-algo crc32 \
+geosite-updater 21600 -data-dir /smartdns/geosite -diff-algo crc32 \
                -http-use-etag yes -http-timeout 10 -http-retry 3 -http-retry-intval 3
 geosite-db https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat 86400
 
@@ -480,7 +480,7 @@ WebUI 保存 geosite 文件时立即触发 reload，输出：
 
 启用 `geosite-db` 时，候选验证并发布后输出（URL 源的发布路径）：
 ```
-geosite-db: validated generation published from /smartdns/data/geosite-db.dat
+geosite-db: validated generation published from /smartdns/geosite/geosite-db.dat
 ```
 
 > 主定时器与周期调度的实现分析见[设计意图与开发历史](design-and-history.md)。

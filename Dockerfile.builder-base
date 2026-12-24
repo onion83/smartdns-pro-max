@@ -28,7 +28,7 @@
 # TARGETARCH has no default: buildx sets it from --platform; the legacy builder
 # (DOCKER_BUILDKIT=0) MUST pass --build-arg TARGETARCH=amd64 or arm64.
 ARG TARGETARCH
-FROM alpine:3.24 AS base
+FROM alpine:3.25 AS base
 
 # Re-declared (without value) to inherit the global TARGETARCH in this stage
 ARG TARGETARCH

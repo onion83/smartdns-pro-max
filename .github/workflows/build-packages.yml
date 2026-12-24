@@ -597,28 +597,33 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # Reuse the prebuilt toolchain image from GHCR when it exists
-      # (saves ~5 min of OpenSSL/curl compilation per run); otherwise
-      # build it once and push it so later runs — and external users
-      # who want to compile smartdns themselves — can just pull it
-      # instead of assembling a whole cross-compile toolchain locally.
+      # Reuse the prebuilt toolchain image from GHCR keyed by the hash of its
+      # inputs (saves ~5 min of OpenSSL/curl compilation per run). Any change
+      # to Dockerfile.builder-base or the third-party build scripts produces
+      # a new hash tag, forcing a rebuild so CI never silently reuses a stale
+      # base image. The rolling :<arch> tag is refreshed alongside it.
       - name: Fetch or build base builder image
         env:
           IMAGE: ${{ steps.image.outputs.image }}
         run: |
+          HASH=$(sha256sum Dockerfile.builder-base \
+            third_party/build_openssl.sh third_party/build_curl.sh \
+            third_party/build_geosite.sh | sha256sum | cut -c1-12)
           BASE="smartdns-builder-${{ matrix.arch }}-base"
-          BIMG="${IMAGE}-builder-base:${{ matrix.arch }}"
+          BIMG="${IMAGE}-builder-base:${{ matrix.arch }}-${HASH}"
+          ROLLING="${IMAGE}-builder-base:${{ matrix.arch }}"
           if docker pull "${BIMG}"; then
             docker tag "${BIMG}" "${BASE}"
-            echo "base: pulled from GHCR"
+            echo "base: pulled from GHCR (${HASH})"
           else
-            echo "base: not on GHCR yet, building (~5 min)..."
+            echo "base: hash ${HASH} not on GHCR yet, building (~5 min)..."
             docker buildx build -f Dockerfile.builder-base \
               --platform linux/${{ matrix.arch }} \
-              -t "${BASE}" -t "${BIMG}" --load .
+              -t "${BASE}" -t "${BIMG}" -t "${ROLLING}" --load .
             # Best effort: a transient GHCR failure must not fail the
             # whole run just because the cache could not be updated
-            docker push "${BIMG}" || echo "WARNING: base image push failed (non-fatal)"
+            docker push "${BIMG}" || echo "WARNING: hashed base image push failed (non-fatal)"
+            docker push "${ROLLING}" || echo "WARNING: rolling base image push failed (non-fatal)"
           fi
 
       - name: Build and push release image (native arch, ~2 min)

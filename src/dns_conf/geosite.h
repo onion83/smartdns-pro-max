@@ -170,6 +170,13 @@ int geosite_db_start(void);
 void geosite_db_tick(void);
 void geosite_db_live_start(void);
 void geosite_db_shutdown(void);
+/* Status JSON for the WebUI (malloc'd, caller frees); "null" when not configured.
+ * Group/rule counts come from the active selective runtime, never a full load. */
+char *geosite_db_info_to_json(void);
+/* Synchronously check the binary DB with the geosite-updater diff algorithm.
+ * Returns 1 when a new selective generation was published, 0 when unchanged,
+ * -1 on error (details via geosite_last_error()). */
+int geosite_db_update_sync(int force);
 
 int geosite_validate_file(const char *path, int allow_empty);
 int geosite_replace_file(const char *name, const char *candidate, int allow_empty);

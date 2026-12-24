@@ -34,11 +34,15 @@ struct geosite_api {
 	gs_selector *(*compile)(gs_snapshot *, const char *, gs_error *);
 	int (*match)(const gs_selector *, const char *, gs_error *);
 	void (*free_selector)(gs_selector *);
+	size_t (*group_count)(const gs_snapshot *);
+	size_t (*rule_count)(const gs_snapshot *);
 };
 static struct geosite_api api;
 struct dns_match_runtime {
 	atomic_uint refs;
 	gs_db *db;
+	size_t group_count;
+	size_t rule_count;
 	struct {
 		gs_selector **items;
 		size_t count;
@@ -249,6 +253,8 @@ static int load_api(void)
 	api.compile = gs_selector_compile;
 	api.match = gs_selector_match;
 	api.free_selector = gs_selector_free;
+	api.group_count = gs_group_count;
+	api.rule_count = gs_rule_count;
 	return 0;
 #else
 	if (api.handle)
@@ -283,6 +289,8 @@ static int load_api(void)
 	LOAD(compile, "gs_selector_compile");
 	LOAD(match, "gs_selector_match");
 	LOAD(free_selector, "gs_selector_free");
+	LOAD(group_count, "gs_group_count");
+	LOAD(rule_count, "gs_rule_count");
 #undef LOAD
 	return 0;
 fail:
@@ -369,6 +377,8 @@ struct dns_match_runtime *dns_match_prepare(const char *path)
 		return NULL;
 	}
 	gs_snapshot *s = api.acquire(r->db);
+	r->group_count = api.group_count(s);
+	r->rule_count = api.rule_count(s);
 	for (unsigned i = 0; i < count; i++) {
 		if (!matchers[i].active || matchers[i].kind != DNS_MATCH_GEOSITE)
 			continue;
@@ -428,6 +438,21 @@ void dns_match_publish(struct dns_match_runtime *candidate)
 		pthread_rwlock_unlock(&runtime_lock);
 	}
 	dns_match_release(old);
+}
+void dns_match_stats(size_t *group_count, size_t *rule_count)
+{
+	if (group_count)
+		*group_count = 0;
+	if (rule_count)
+		*rule_count = 0;
+	struct dns_match_runtime *r = dns_match_acquire();
+	if (!r)
+		return;
+	if (group_count)
+		*group_count = r->group_count;
+	if (rule_count)
+		*rule_count = r->rule_count;
+	dns_match_release(r);
 }
 void dns_match_destroy(void)
 {

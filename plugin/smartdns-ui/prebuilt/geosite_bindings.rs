@@ -137,3 +137,9 @@ extern "C" {
 extern "C" {
     pub fn geosite_dat_list_to_json() -> *mut ::std::os::raw::c_char;
 }
+extern "C" {
+    pub fn geosite_db_info_to_json() -> *mut ::std::os::raw::c_char;
+}
+extern "C" {
+    pub fn geosite_db_update_sync(force: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
+}

@@ -27,6 +27,8 @@ void dns_match_cache_end(void);
 int dns_match_cache_allowed(const struct dns_match_runtime *runtime);
 void dns_match_finalize(void);
 int dns_match_needs_database(void);
+/* Counts of groups and rules loaded in the current selective-generation snapshot. */
+void dns_match_stats(size_t *group_count, size_t *rule_count);
 void dns_match_destroy(void);
 #ifdef __cplusplus
 }

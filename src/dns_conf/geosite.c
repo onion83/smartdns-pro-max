@@ -2884,8 +2884,11 @@ static struct {
 	pthread_mutex_t mutex;
 	pthread_cond_t wake;
 	pthread_t worker;
-	int configured, ready, started, pending, busy, stop;
+	int configured, ready, started, pending, busy, stop, force;
+	unsigned long request_gen, handled_gen;
+	int last_result;
 	unsigned last_check;
+	size_t total_groups, total_rules;
 	char content_hash[33];
 } binary_db = {.mutex = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
 
@@ -2996,11 +2999,180 @@ static int binary_db_copy(const char *from, const char *to)
 	close(input);
 	return result;
 }
-/* Called only by startup or the single joinable worker. Persist before a no-fail
- * pointer exchange. Hashing the immutable candidate also catches same-mtime edits. */
-static int binary_db_refresh(int startup)
+static void *binary_db_worker(void *unused);
+/* Caller holds binary_db.mutex. */
+static int binary_db_ensure_worker(void)
 {
+	if (binary_db.started)
+		return 0;
+	if (pthread_create(&binary_db.worker, NULL, binary_db_worker, NULL)) {
+		tlog(TLOG_ERROR, "geosite-db: cannot start refresh worker");
+		return -1;
+	}
+	binary_db.started = 1;
+	return 0;
+}
+struct _geosite_raw_reader {
+	const unsigned char *p, *end;
+};
+static int _geosite_raw_varint(struct _geosite_raw_reader *r, uint64_t *v)
+{
+	*v = 0;
+	for (unsigned i = 0; i < 10; i++) {
+		if (r->p == r->end)
+			return -1;
+		unsigned b = *r->p++;
+		if (i == 9 && b > 1)
+			return -1;
+		*v |= (uint64_t)(b & 127) << (7 * i);
+		if (!(b & 128))
+			return 0;
+	}
+	return -1;
+}
+static int _geosite_raw_bytes(struct _geosite_raw_reader *r, struct _geosite_raw_reader *sub)
+{
+	uint64_t n;
+	if (_geosite_raw_varint(r, &n) < 0 || n > (uint64_t)(r->end - r->p))
+		return -1;
+	sub->p = r->p;
+	sub->end = r->p + (size_t)n;
+	r->p = sub->end;
+	return 0;
+}
+static int _geosite_raw_skip(struct _geosite_raw_reader *r, unsigned wire)
+{
+	uint64_t v;
+	switch (wire) {
+	case 0:
+		return _geosite_raw_varint(r, &v);
+	case 1:
+		if ((size_t)(r->end - r->p) < 8)
+			return -1;
+		r->p += 8;
+		return 0;
+	case 2: {
+		struct _geosite_raw_reader sub;
+		return _geosite_raw_bytes(r, &sub);
+	}
+	case 5:
+		if ((size_t)(r->end - r->p) < 4)
+			return -1;
+		r->p += 4;
+		return 0;
+	default:
+		return -1;
+	}
+}
+/* Count categories and rule entries in the full DAT without decoding rule
+ * payloads or keeping any unselected group in memory (mirrors libgeosite's
+ * protobuf boundary checks). Called once per accepted candidate. */
+static int _geosite_db_count_raw(const char *path, size_t *groups_out, size_t *rules_out)
+{
+	*groups_out = 0;
+	*rules_out = 0;
+	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	struct stat st;
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+		(uint64_t)st.st_size > GEOSITE_DB_MAX_FILE_SIZE) {
+		close(fd);
+		return -1;
+	}
+	size_t len = (size_t)st.st_size;
+	unsigned char *buf = malloc(len);
+	if (!buf) {
+		close(fd);
+		return -1;
+	}
+	size_t got = 0;
+	while (got < len) {
+		ssize_t n = read(fd, buf + got, len - got);
+		if (n <= 0) {
+			free(buf);
+			close(fd);
+			return -1;
+		}
+		got += (size_t)n;
+	}
+	close(fd);
+	struct _geosite_raw_reader r = {buf, buf + len};
+	size_t groups = 0, rules = 0;
+	int result = -1;
+	while (r.p < r.end) {
+		uint64_t key;
+		if (_geosite_raw_varint(&r, &key) < 0)
+			goto out;
+		unsigned field = (unsigned)(key >> 3), wire = (unsigned)(key & 7);
+		if (field != 1) {
+			if (_geosite_raw_skip(&r, wire) < 0)
+				goto out;
+			continue;
+		}
+		if (wire != 2 || ++groups > 100000)
+			goto out;
+		struct _geosite_raw_reader g;
+		if (_geosite_raw_bytes(&r, &g) < 0)
+			goto out;
+		while (g.p < g.end) {
+			uint64_t gkey;
+			if (_geosite_raw_varint(&g, &gkey) < 0)
+				goto out;
+			unsigned gfield = (unsigned)(gkey >> 3), gwire = (unsigned)(gkey & 7);
+			if (gfield == 1) {
+				struct _geosite_raw_reader name;
+				if (gwire != 2 || _geosite_raw_bytes(&g, &name) < 0)
+					goto out;
+			} else if (gfield == 2) {
+				struct _geosite_raw_reader payload;
+				if (gwire != 2 || _geosite_raw_bytes(&g, &payload) < 0 || ++rules > 2000000)
+					goto out;
+			} else if (_geosite_raw_skip(&g, gwire) < 0) {
+				goto out;
+			}
+		}
+	}
+	if (groups == 0)
+		goto out;
+	*groups_out = groups;
+	*rules_out = rules;
+	result = 0;
+out:
+	free(buf);
+	return result;
+}
+static unsigned long long _geosite_process_rss_bytes(void)
+{
+	FILE *fp = fopen("/proc/self/status", "r");
+	if (!fp)
+		return 0;
+	char line[256];
+	unsigned long long kb = 0;
+	while (fgets(line, sizeof(line), fp)) {
+		if (strncmp(line, "VmRSS:", 6) == 0) {
+			if (sscanf(line + 6, "%llu", &kb) != 1)
+				kb = 0;
+			break;
+		}
+	}
+	fclose(fp);
+	return kb * 1024ULL;
+}
+/* Called only by startup or the single joinable worker. Persist before a no-fail
+ * pointer exchange. Diff follows geosite-updater's algorithm (MD5 for URL sources
+ * so ETag/hash detection is not fooled by same-mtime downloads). */
+static int binary_db_refresh(int startup, int *updated)
+{
+	if (updated)
+		*updated = 0;
+	pthread_mutex_lock(&binary_db.mutex);
+	int force = binary_db.force;
+	binary_db.force = 0;
+	pthread_mutex_unlock(&binary_db.mutex);
 	struct geosite_dat *d = &binary_db.source;
+	if (force)
+		d->etag[0] = 0;
 	char workspace[DNS_MAX_PATH];
 	const char *tmpdir = getenv("TMPDIR");
 	if (!tmpdir || !*tmpdir)
@@ -3046,13 +3218,29 @@ static int binary_db_refresh(int startup)
 			result = startup ? -1 : 0;
 			goto out;
 		}
-		if (rc)
+		if (rc) {
+			_geosite_set_error_default("binary_db: download failed for '%s'", d->url);
 			goto out;
-	} else if (binary_db_copy(d->file, input))
+		}
+	} else if (binary_db_copy(d->file, input)) {
+		_geosite_set_error_default("binary_db: cannot copy local database file '%s'", d->file);
 		goto out;
-	char hash[33];
-	if (_compute_file_hash(input, GEOSITE_DIFF_MD5, hash, sizeof(hash)))
+	}
+	char hash[33] = "";
+	/* Use one deterministic algorithm for both the startup cache baseline and
+	 * downloaded candidates. URL sources cannot use mtime (temp files always
+	 * have a fresh mtime), so fall back to MD5 in that case. */
+	enum geosite_diff_algo algo = (d->is_url && geosite_updater.diff_algo == GEOSITE_DIFF_MTIME)
+									 ? GEOSITE_DIFF_MD5 : geosite_updater.diff_algo;
+	if (algo == GEOSITE_DIFF_MTIME) {
+		struct stat st;
+		if (stat(input, &st))
+			goto out;
+		snprintf(hash, sizeof(hash), "%llu:%llu", (unsigned long long)st.st_mtime,
+				 (unsigned long long)st.st_size);
+	} else if (_compute_file_hash(input, algo, hash, sizeof(hash))) {
 		goto out;
+	}
 	if (!startup && !strcmp(hash, binary_db.content_hash)) {
 		if (fetched)
 			safe_strncpy(d->etag, etag, sizeof(d->etag));
@@ -3084,13 +3272,23 @@ static int binary_db_refresh(int startup)
 		load_path = candidate;
 	}
 	struct dns_match_runtime *runtime = dns_match_prepare(load_path);
-	if (!runtime)
+	if (!runtime) {
+		_geosite_set_error_default("binary_db: candidate rejected or required category missing");
 		goto out;
+	}
 	if (binary_db_stopping() || (fetched && _geosite_publish_file(d, candidate, 0))) {
 		dns_match_release(runtime);
+		_geosite_set_error_default("binary_db: cannot publish candidate file");
 		goto out;
 	}
 	dns_match_publish(runtime);
+	size_t total_groups = 0, total_rules = 0;
+	if (_geosite_db_count_raw(load_path, &total_groups, &total_rules) == 0) {
+		binary_db.total_groups = total_groups;
+		binary_db.total_rules = total_rules;
+	}
+	if (updated)
+		*updated = 1;
 	safe_strncpy(binary_db.content_hash, hash, sizeof(binary_db.content_hash));
 	if (fetched)
 		safe_strncpy(d->etag, etag, sizeof(d->etag));
@@ -3118,9 +3316,13 @@ static void *binary_db_worker(void *unused)
 		binary_db.pending = 0;
 		binary_db.busy = 1;
 		pthread_mutex_unlock(&binary_db.mutex);
-		binary_db_refresh(0);
+		int updated = 0;
+		int rc = binary_db_refresh(0, &updated);
 		pthread_mutex_lock(&binary_db.mutex);
 		binary_db.busy = 0;
+		binary_db.last_result = rc == 0 ? (updated ? 1 : 0) : -1;
+		binary_db.handled_gen = binary_db.request_gen;
+		pthread_cond_broadcast(&binary_db.wake);
 	}
 	pthread_mutex_unlock(&binary_db.mutex);
 	return NULL;
@@ -3134,7 +3336,7 @@ int geosite_db_start(void)
 		}
 		return 0;
 	}
-	if (binary_db_refresh(1))
+	if (binary_db_refresh(1, NULL))
 		return -1;
 	/* Configuration runs before daemon fork: start the worker only in the live
 	 * main loop, never fork a process that already owns this thread. */
@@ -3152,16 +3354,9 @@ void geosite_db_tick(void)
 {
 	if (!binary_db.ready || binary_db.source.update_interval <= 0)
 		return;
-	if (!binary_db.started) {
-		if (pthread_create(&binary_db.worker, NULL, binary_db_worker, NULL)) {
-			tlog(TLOG_ERROR, "geosite-db: cannot start refresh worker");
-			return;
-		}
-		binary_db.started = 1;
-	}
 	unsigned now = (unsigned)time(NULL);
 	pthread_mutex_lock(&binary_db.mutex);
-	if (!binary_db.busy && !binary_db.pending &&
+	if (binary_db_ensure_worker() == 0 && !binary_db.busy && !binary_db.pending &&
 		now - binary_db.last_check >= (unsigned)binary_db.source.update_interval) {
 		binary_db.last_check = now;
 		binary_db.pending = 1;
@@ -3169,16 +3364,106 @@ void geosite_db_tick(void)
 	}
 	pthread_mutex_unlock(&binary_db.mutex);
 }
+/* Synchronously run one diff-checked refresh on the single worker thread.
+ * Returns 1 if a new selective generation was published, 0 if unchanged, -1 on error. */
+int geosite_db_update_sync(int force)
+{
+	if (!binary_db.configured || !binary_db.ready)
+		return -1;
+	_geosite_error_reset();
+	pthread_mutex_lock(&binary_db.mutex);
+	if (binary_db_ensure_worker()) {
+		pthread_mutex_unlock(&binary_db.mutex);
+		return -1;
+	}
+	unsigned long gen = ++binary_db.request_gen;
+	if (force) {
+		binary_db.force = 1;
+		binary_db.source.etag[0] = 0;
+	}
+	binary_db.pending = 1;
+	pthread_cond_signal(&binary_db.wake);
+	while (binary_db.handled_gen < gen && !binary_db.stop)
+		pthread_cond_wait(&binary_db.wake, &binary_db.mutex);
+	int result = binary_db.stop ? -1 : binary_db.last_result;
+	pthread_mutex_unlock(&binary_db.mutex);
+	return result;
+}
+static void _geosite_json_str(const char *src, char *dst, size_t dst_size)
+{
+	size_t out = 0;
+	if (!src)
+		src = "";
+	for (const unsigned char *p = (const unsigned char *)src; *p && out + 7 < dst_size; p++) {
+		if (*p == '"' || *p == '\\') {
+			dst[out++] = '\\';
+			dst[out++] = (char)*p;
+		} else if (*p < 0x20) {
+			out += (size_t)snprintf(dst + out, dst_size - out, "\\u%04x", *p);
+		} else {
+			dst[out++] = (char)*p;
+		}
+	}
+	dst[out] = '\0';
+}
+/* Status JSON for the WebUI. Counts are read from the active selective runtime;
+ * no additional groups are decoded or loaded. Returns malloc'd string or NULL. */
+char *geosite_db_info_to_json(void)
+{
+	if (!binary_db.configured) {
+		char *empty = malloc(5);
+		if (empty)
+			snprintf(empty, 5, "null");
+		return empty;
+	}
+	struct geosite_dat *d = &binary_db.source;
+	struct stat st;
+	char modified[32] = "";
+	unsigned long long size = 0;
+	if (stat(d->file, &st) == 0) {
+		size = (unsigned long long)st.st_size;
+		time_t mtime = st.st_mtime;
+		struct tm utc;
+		if (gmtime_r(&mtime, &utc))
+			strftime(modified, sizeof(modified), "%Y-%m-%dT%H:%M:%SZ", &utc);
+	}
+	size_t group_count = 0, rule_count = 0;
+	dns_match_stats(&group_count, &rule_count);
+	unsigned long long memory_rss = _geosite_process_rss_bytes();
+	const char *algo = geosite_updater.diff_algo == GEOSITE_DIFF_CRC32 ? "crc32" :
+					   geosite_updater.diff_algo == GEOSITE_DIFF_MD5   ? "md5" : "mtime";
+	char *buf = malloc(4 * DNS_MAX_PATH + 512);
+	if (!buf)
+		return NULL;
+	char path[2 * DNS_MAX_PATH], url[2 * DNS_MAX_PATH], time_str[32];
+	_geosite_json_str(d->file, path, sizeof(path));
+	_geosite_json_str(d->url, url, sizeof(url));
+	_geosite_json_str(modified, time_str, sizeof(time_str));
+	int offset = snprintf(buf, 4 * DNS_MAX_PATH + 512,
+		"{\"configured\":true,\"path\":\"%s\",\"is_url\":%d,\"modified\":\"%s\",\"size\":%llu,"
+		"\"group_count\":%zu,\"rule_count\":%zu,\"total_groups\":%zu,\"total_rules\":%zu,"
+		"\"memory_rss\":%llu,\"diff_algo\":\"%s\"",
+		path, d->is_url ? 1 : 0, time_str, size, group_count, rule_count,
+		binary_db.total_groups, binary_db.total_rules, memory_rss, algo);
+	if (d->is_url)
+		offset += snprintf(buf + offset, 4 * DNS_MAX_PATH + 512 - offset, ",\"url\":\"%s\"", url);
+	snprintf(buf + offset, 4 * DNS_MAX_PATH + 512 - offset, "}");
+	return buf;
+}
 void geosite_db_shutdown(void)
 {
 	pthread_mutex_lock(&binary_db.mutex);
 	binary_db.stop = 1;
-	pthread_cond_signal(&binary_db.wake);
+	pthread_cond_broadcast(&binary_db.wake);
 	pthread_mutex_unlock(&binary_db.mutex);
 	if (binary_db.started)
 		pthread_join(binary_db.worker, NULL);
 	binary_db.configured = binary_db.ready = binary_db.started = binary_db.pending = binary_db.busy = 0;
+	binary_db.request_gen = binary_db.handled_gen = 0;
+	binary_db.last_result = 0;
+	binary_db.force = 0;
 	binary_db.last_check = 0;
+	binary_db.total_groups = binary_db.total_rules = 0;
 	binary_db.content_hash[0] = 0;
 	memset(&binary_db.source, 0, sizeof(binary_db.source));
 	binary_db.stop = 0;

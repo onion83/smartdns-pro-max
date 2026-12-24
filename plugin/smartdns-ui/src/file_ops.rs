@@ -263,6 +263,45 @@ pub fn get_geosite_list() -> Result<Vec<GeositeFileInfo>, Box<dyn Error>> {
     Ok(files)
 }
 
+/// Status of the binary geosite-db source (geosite.dat*).
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct GeositeDbInfo {
+    pub configured: bool,
+    pub path: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub is_url: i32,
+    #[serde(default)]
+    pub modified: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub group_count: usize,
+    #[serde(default)]
+    pub rule_count: usize,
+    /// Raw category/rule counts in the full DAT (counted without loading groups).
+    #[serde(default)]
+    pub total_groups: usize,
+    #[serde(default)]
+    pub total_rules: usize,
+    /// Process RSS in bytes (Linux /proc/self/status).
+    #[serde(default)]
+    pub memory_rss: u64,
+    #[serde(default)]
+    pub diff_algo: String,
+}
+
+/// Get the binary geosite-db status from C, or None when not configured.
+pub fn get_geosite_db_info() -> Result<Option<GeositeDbInfo>, String> {
+    let Some(json) = crate::smartdns::geosite_db_info_json()? else {
+        return Ok(None);
+    };
+    let info: GeositeDbInfo = serde_json::from_str(&json)
+        .map_err(|e| format!("Failed to parse geosite-db JSON: {} (json: {})", e, json))?;
+    Ok(Some(info))
+}
+
 /// Metadata for a geosite file on disk
 #[derive(Debug, Clone, Serialize)]
 pub struct GeositeFileMetadata {

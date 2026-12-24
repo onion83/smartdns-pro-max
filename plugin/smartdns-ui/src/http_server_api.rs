@@ -42,6 +42,7 @@ use url::form_urlencoded;
 
 const PASSWORD_CONFIG_KEY: &str = "smartdns-ui.password";
 const REST_API_PATH: &str = "/api";
+const GEOSITE_DB_TAG: &str = "geosite.dat*";
 
 type APIRouteFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type APIRouterFun = fn(
@@ -1871,11 +1872,15 @@ impl API {
         _req: Request<body::Incoming>,
     ) -> Result<Response<Full<Bytes>>, HttpError> {
         let ret = API::call_blocking(this, move || {
-            let result = file_ops::get_geosite_list();
-            if let Err(e) = result {
-                return Err(e.to_string());
-            }
-            Ok(result.unwrap())
+            let files = file_ops::get_geosite_list().map_err(|e| e.to_string())?;
+            let db = match file_ops::get_geosite_db_info() {
+                Ok(db) => db,
+                Err(e) => {
+                    dns_log!(crate::smartdns::LogLevel::ERROR, "[geosite] {}", e);
+                    None
+                }
+            };
+            Ok::<_, String>((files, db))
         })
         .await;
 
@@ -1894,9 +1899,10 @@ impl API {
             );
         }
 
-        let files = ret.unwrap();
+        let (files, geosite_db) = ret.unwrap();
         let body = serde_json::json!({
             "geosite_files": files,
+            "geosite_db": geosite_db,
         })
         .to_string();
 
@@ -2068,6 +2074,26 @@ impl API {
         let tag: Option<String> = API::params_get_value(&params, "tag");
 
         if let Some(tag) = tag {
+            if tag == GEOSITE_DB_TAG {
+                let ret = API::call_blocking(this, move || smartdns::geosite_db_update_sync(true)).await;
+                if let Err(e) = ret {
+                    return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string().as_str());
+                }
+                let updated = match ret.unwrap() {
+                    Ok(updated) => updated,
+                    Err(e) => return API::response_error(StatusCode::INTERNAL_SERVER_ERROR, e.as_str()),
+                };
+                let body = serde_json::json!({
+                    "message": if updated {
+                        "Geosite database updated successfully"
+                    } else {
+                        "Geosite database is up to date"
+                    },
+                    "updated": updated,
+                })
+                .to_string();
+                return API::response_build(StatusCode::OK, body);
+            }
             // Single-file download: resolve tag -> download only that URL source
             let tag_owned = tag.clone();
             let ret = API::call_blocking(this, move || {

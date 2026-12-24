@@ -436,6 +436,46 @@ pub fn geosite_dat_list_to_json() -> Result<String, String> {
     }
 }
 
+/// Get geosite-db status JSON from C, or None when geosite-db is not configured.
+/// Counts reflect the active selective runtime; no extra groups are loaded.
+pub fn geosite_db_info_json() -> Result<Option<String>, String> {
+    unsafe {
+        let ptr = smartdns_c::geosite_db_info_to_json();
+        if ptr.is_null() {
+            return Err("geosite_db_info_to_json returned NULL".to_string());
+        }
+        let s = std::ffi::CStr::from_ptr(ptr)
+            .to_string_lossy()
+            .into_owned();
+        nix::libc::free(ptr as *mut std::ffi::c_void);
+        if s == "null" || s.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(s))
+    }
+}
+
+/// Run one diff-checked refresh of the binary geosite database on the C worker.
+/// Returns Ok(true) when a new selective generation was published, Ok(false) when unchanged.
+pub fn geosite_db_update_sync(force: bool) -> Result<bool, String> {
+    unsafe {
+        let ret = smartdns_c::geosite_db_update_sync(if force { 1 } else { 0 });
+        if ret >= 0 {
+            Ok(ret == 1)
+        } else {
+            let detail = geosite_take_last_error();
+            Err(format!(
+                "[geosite-db] {}",
+                if detail.is_empty() {
+                    "update failed or database not configured"
+                } else {
+                    detail.as_str()
+                }
+            ))
+        }
+    }
+}
+
 /// Resolve a geosite dat file path using the same logic as the C config parser.
 /// Handles absolute paths, relative paths (./, ../), and bare filenames
 /// by resolving them against the geosite-updater data-dir.

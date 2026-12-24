@@ -1,6 +1,6 @@
 # GeoSite 数据库与核心域名选择器
 
-实现位于本地 `feature/geosite-db-integration` 分支。库项目为 `geosite-inspector`，动态库为 `libgeosite`，CLI 为 `geosite-inspector`。
+已合入 `feature/geosite` 分支。库项目为 [geosite-inspector](https://github.com/onion83/geosite-inspector)，动态库为 `libgeosite`，CLI 为 `geosite-inspector`；设计阶段的原始语义记录见 [geosite-db 与域名匹配设计备忘](geosite-db-design-memo.md)。
 
 ## 构建与部署
 
@@ -85,7 +85,19 @@ LD_LIBRARY_PATH="$PWD/src${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   ./test/test.bin --gtest_filter='DomainMatch.*:Rule.*:Address.*:Cname.*:Group.*:DomainRule*.*:DomainSet.*:Geosite.*'
 ```
 
-独立库包含 ASan/UBSan、CLI、差分测试；集成测试使用真实本地 UDP DNS 与本地 HTTP 服务，覆盖无扩展的核心规则、通配、优先级、动作、并发读取、本地变更、ETag、远程切换和失败保留。`DomainMatch` 测试持有旧代并发发布、验证 4 代上限和代际一致性。Web 验证已按要求结束，没有增加上传或动态切换数据库的接口。
+独立库包含 ASan/UBSan、CLI、差分测试；集成测试使用真实本地 UDP DNS 与本地 HTTP 服务，覆盖无扩展的核心规则、通配、优先级、动作、并发读取、本地变更、ETag、远程切换和失败保留。`DomainMatch` 测试持有旧代并发发布、验证 4 代上限和代际一致性。
+
+## WebUI 维护入口与统计
+
+配置 `geosite-db` 后，WebUI 的 Geosite 文件下拉框末尾固定追加 `geosite.dat*`：
+
+- 切换后右侧显示「远程」标签与「更新」按钮，不进入文本编辑器；二进制源不进入旧的文本列表编辑/替换接口。
+- 「更新」调用 `POST /api/config/geosite/download?tag=geosite.dat*`，按 `geosite-updater` 的 diff 算法（mtime / crc32 / md5）检查变化，仅内容变化时重建并热更新；URL 源的 `force` 只清 ETag 强制重新下载，不绕过 diff。
+- `GET /api/config/geosite/list` 的 `geosite_db` 字段提供统计信息：
+  - 最后更新时间（`modified`，文件 mtime 的 UTC 时间）、文件大小（`size`）；
+  - 原始记录 / 原始分组（`total_rules` / `total_groups`）：顶层 protobuf 分组边界轻量扫描，只计数不解码规则内容；
+  - 加载记录 / 加载分组（`rule_count` / `group_count`）：来自当前活跃 selective runtime 的 `gs_rule_count()` / `gs_group_count()`；
+  - 占用内存（`memory_rss`）：进程 `/proc/self/status` 的 `VmRSS`，包含 DNS 缓存及其他模块，并非数据库独占内存。
 
 ## 按需加载分类
 

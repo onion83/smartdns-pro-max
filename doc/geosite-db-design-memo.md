@@ -1,6 +1,8 @@
 # geosite-db 与域名匹配设计备忘
 
-状态：设计对齐，尚未实现。本文记录已确认语义及待决策项，不改变现有运行行为。
+状态：设计备忘（保留设计阶段的原始记录与语义约定）。核心功能已实现并以按需加载方式集成到 SmartDNS；实际配置、构建、优先级与热更新行为以 [Geosite 配置说明](geosite-config.md) 和 [GeoSite 数据库与核心域名选择器](geosite-db.md) 为准。
+
+独立库项目：[geosite-inspector / libgeosite](https://github.com/onion83/geosite-inspector)。
 
 ## 1. 目标和边界
 

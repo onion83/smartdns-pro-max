@@ -2,6 +2,35 @@
 
 > SmartDNS Pro Max（`feature/geosite` 分支）变更记录。按日期倒序排列。
 
+## 2026-12-24：geosite-db 二进制数据库与 WebUI 维护闭环
+
+本次涉及 SmartDNS 后端、Rust 插件与 WebUI 前端；发布前整理文档与示例配置一并记录。
+
+### SmartDNS 后端与 libgeosite
+
+- **二进制分类数据库集成**（`8e72a49d` 等）：通过固定提交引入独立 [libgeosite](https://github.com/onion83/geosite-inspector)，支持 `geosite-db <file-or-url> [interval]` 声明 V2Ray 风格 `geosite.dat`，二进制源与旧 `geosite-dat/geosite-set` 文本源分开保存，不进入旧文本编辑/替换接口。静态链接模式将 `libgeosite.a` 与 `libpcre2-8.a` 链入主程序，发布镜像无需额外共享库。
+- **按需分类加载**：按 `domain-rules` 中活跃的 `geosite-db:tag[@attribute]` 选择器调用 `gs_open_selected()`，只为命中的分类解码规则、编译正则和建立索引；热更新复用 `dns_match_prepare()` + 短锁 `dns_match_publish()`，不把未使用分类全部灌进内存，发布期间 flush DNS 缓存。
+- **匹配与优先级**：支持 `tag`、`tag@attribute` 与逗号分隔多分类（OR），同一条规则中按首次声明顺序取首条命中；`keyword:` / `regexp:` 手工选择器由核心实现，不依赖 DAT。优先级从低到高为 `geosite-db`、`keyword`、`regexp`、原生域名规则；与旧版文本列表共存时按动作合并（`467eefb0`、`26fabed0`、`2e57fa34`、`de8b7703`）。
+- **diff 与热更新**：`geosite-updater` 统一以 mtime / crc32 / md5 判断内容变化，无变化不重建运行时；URL 源与启动缓存使用同一算法，`force` 仅清 ETag 强制重新下载而不绕过 diff。候选私有文件 → 校验 → 原子发布 → 短锁切换，失败保留旧版本；二进制上限 128 MiB。
+- **统计信息**：新增 `dns_match_stats()` 与 `geosite_db_info_to_json()`，提供最后更新时间、原始记录/原始分组（顶层 protobuf 轻量扫描，不解码规则）、加载记录/加载分组（活跃 selective runtime）、文件大小与进程 RSS（`VmRSS`）。
+- **示例配置**：新增 `examples/conf/geosite-db.conf`、`examples/conf/geosite-list.conf`，修正 `geosite-db.conf` 中 `netfix` → `netflix` 分类拼写；主配置默认引入 `conf/geosite-db.conf`。
+
+### SmartDNS-UI 插件与 HTTP API
+
+- bindgen 新增 `geosite_db_info_to_json` / `geosite_db_update_sync`，Rust 侧封装 `get_geosite_db_info()` 与同步更新调用，C `malloc` 字符串由 Rust `free`。
+- `GET /api/config/geosite/list` 增加 `geosite_db` 字段（配置、路径、URL、修改时间、大小、原始/加载计数、`memory_rss`、`diff_algo`）；`configured` 输出布尔值 true/false，解析失败写 WARN 日志。
+- `POST /api/config/geosite/download?tag=geosite.dat*` 触发同步 diff 检查与热更新，返回 `updated` 区分「更新完成」与「无变化，无需更新」。
+
+### WebUI 前端（`smartdns-webui` 仓库）
+
+- 配置 `geosite-db` 时在 Geosite 文件下拉框末尾固定追加 `geosite.dat*` 作为二进制数据库更新入口；切换后右侧显示「远程」标签与「更新」按钮，禁用文本编辑器。
+- 信息区两行展示最后更新时间、原始记录、原始分组、文件大小，以及加载记录、加载分组、占用内存（tooltip 说明为进程 RSS）；en / zh-CN / de-DE 文案同步。
+- 配置文本编辑器 CodeMirror 语法高亮新增 `geosite-db` 关键字。
+
+### 文档
+
+- 同步更新 [Geosite 配置说明](geosite-config.md)、[GeoSite 数据库与核心域名选择器](geosite-db.md)、[geosite-db 与域名匹配设计备忘](geosite-db-design-memo.md) 及中英文 README。
+
 ## 2026-12-22：Geosite 安全更新合并、错误细化与 WebUI 交互打磨
 
 本次涉及前后端两个仓库；当日合并的安全提交与本地修复/细化一并记录。

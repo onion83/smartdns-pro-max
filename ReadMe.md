@@ -10,7 +10,7 @@ SmartDNS 是运行在本地的 DNS 服务器：从多个上游并发查询，测
 
 | 特性 | 说明 |
 | --- | --- |
-| **Geosite 域名分流** | `geosite-dat` 域名列表自动下载、变更检测、热重载、WebUI 管理 |
+| **Geosite 域名分流** | `geosite-dat` 文本域名列表与 `geosite-db` 二进制分类数据库（基于 [libgeosite](https://github.com/onion83/geosite-inspector)），自动下载、变更检测、按需加载、热重载、WebUI 管理 |
 | **规则链诊断** | `--check-domain-rule` CLI 与 WebUI 规则检查器，一眼看清域名命中哪条规则、走了哪台服务器 |
 | **全新仪表盘** | 可拖拽网格布局；服务器组延时气泡图、应答结果分布、记录类型分布（对数刻度）、每小时查询对比昨日 |
 | **数据库维护** | 设置库与查询日志库分离；在线备份、按保留天数清理、统计重算、VACUUM 压缩 |
@@ -78,7 +78,7 @@ cd smartdns
 
 ![数据库维护](doc/smartdns-pro-max_database-maintenance.png)
 
-- **Geosite 分流**：`geosite-dat` 引入本地或远程域名列表，`geosite-set` 多源组合，`domain-rules` 执行规则；`geosite-updater` 定时下载并以 ETag / mtime / crc32 / md5 检测变更，热重载即时生效，每源可独立配置拉取频率。语法见 [Geosite 配置说明](doc/geosite-config.md)。
+- **Geosite 分流**：文本列表通过 `geosite-dat` 引入本地或远程域名、`geosite-set` 多源组合；二进制分类数据库通过 `geosite-db` 加载 V2Ray 风格 `geosite.dat`，底层由独立项目 [libgeosite](https://github.com/onion83/geosite-inspector) 提供解码与分类匹配。`domain-rules /geosite-db:TAG[@ATTR]/` 只按活跃选择器按需加载分类，不把未使用分类灌进内存；`geosite-updater` 定时下载并以 ETag / mtime / crc32 / md5 检测变更，内容有变化才热更新，WebUI 的 `geosite.dat*` 入口可手动检查更新并查看原始/加载统计。语法见 [Geosite 配置说明](doc/geosite-config.md) 与 [GeoSite 数据库与核心域名选择器](doc/geosite-db.md)，设计背景见 [geosite-db 与域名匹配设计备忘](doc/geosite-db-design-memo.md)。
 
 ![Geosite 数据查看器](doc/smartdns-pro-max_geosite-data-viewer.png)
 
@@ -112,6 +112,8 @@ cd smartdns
 
 - [构建指南](doc/build.md)（[English](doc/build_en.md)）
 - [Geosite 配置说明](doc/geosite-config.md)（[English](doc/geosite-config_en.md)）
+- [GeoSite 数据库与核心域名选择器](doc/geosite-db.md)
+- [geosite-db 与域名匹配设计备忘](doc/geosite-db-design-memo.md)
 - [配置路径解析说明](doc/config-paths.md)（[English](doc/config-paths_en.md)）
 - [设计意图与开发历史](doc/design-and-history.md)（[English](doc/design-and-history_en.md)）
 - [从分槽模型到 action 抽象](doc/inspect-pro-max-design.md)（[English](doc/inspect-pro-max-design_en.md)）

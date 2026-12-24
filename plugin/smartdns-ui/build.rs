@@ -112,6 +112,8 @@ fn link_smartdns_lib() {
         .allowlist_function("geosite_replace_file")
         .allowlist_function("geosite_last_error")
         .allowlist_function("geosite_dat_list_to_json")
+        .allowlist_function("geosite_db_info_to_json")
+        .allowlist_function("geosite_db_update_sync")
         .allowlist_type("geosite_updater_config")
         .generate()
         .expect("Unable to generate geosite bindings");

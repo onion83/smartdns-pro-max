@@ -14,7 +14,7 @@ On top of the upstream, this fork adds:
 | --- | --- |
 | **New dashboard** | Draggable grid layout with new charts: query latency by server group (bubble), reply-code distribution (stacked bars), record-type distribution, and more |
 | **Database maintenance** | Separate settings and query-log databases, with online backup, retention cleanup, statistics recalculation and VACUUM compaction |
-| **Geosite domain routing** | Full `geosite-dat` domain-list support: automatic download, change detection, hot reload, WebUI management |
+| **Geosite domain routing** | `geosite-dat` domain lists plus `geosite-db` binary category databases powered by [libgeosite](https://github.com/onion83/geosite-inspector): automatic download, change detection, selective category loading, hot reload, WebUI management |
 | **Rule-chain diagnostics** | Original `--check-domain-rule` CLI and WebUI rule inspector — see at a glance which rule a domain hits and which servers it queries |
 | **Online config editing** | Edit main and sub configuration files directly in the WebUI, with multi-file switching, effective on save |
 | **Stability fixes** | Continuously merges upstream fixes and resolves TCP ping use-after-free, fast_ping race, geosite reload crash, etc. |
@@ -74,7 +74,7 @@ docker run -d --name smartdns-pro-max \
 
 ![Database maintenance](doc/smartdns-pro-max_database-maintenance.png)
 
-- **Geosite domain routing**: introduce local lists or remote URLs via `geosite-dat`, combine multiple sources with `geosite-set`, and apply different rules via `domain-rules`. `geosite-updater` downloads automatically on a schedule and detects changes via ETag / mtime / crc32 / md5, hot-reloading immediately when content changes; every data source is visually manageable in the WebUI. Each `geosite-dat` can have its own pull interval to fit the update frequency of different lists. Complete syntax in the [Geosite Configuration Guide](doc/geosite-config_en.md)
+- **Geosite domain routing**: introduce local lists or remote URLs via `geosite-dat`, combine multiple sources with `geosite-set`, and apply different rules via `domain-rules`. For V2Ray-style binary `geosite.dat`, `geosite-db` delegates decoding and category matching to the standalone [libgeosite](https://github.com/onion83/geosite-inspector) library; `domain-rules /geosite-db:TAG[@ATTR]/` decodes only categories referenced by active selectors instead of loading the whole database. `geosite-updater` downloads automatically on a schedule and detects changes via ETag / mtime / crc32 / md5, hot-reloading only when content changes; the WebUI `geosite.dat*` entry triggers manual checks and displays original/loaded statistics. Each `geosite-dat` can have its own pull interval to fit the update frequency of different lists. Complete syntax in the [Geosite Configuration Guide](doc/geosite-config_en.md), [GeoSite DB and Core Domain Selectors](doc/geosite-db.md), and the [geosite-db Design Memo](doc/geosite-db-design-memo.md) (Chinese)
 
 ![Geosite data viewer](doc/smartdns-pro-max_geosite-data-viewer.png)
 
@@ -198,7 +198,9 @@ SmartDNS also provides packaging scripts (`package/build-pkg.sh`) for LuCI, Debi
 - [Quick Start](#quick-start-docker) — one command to run
 - [Build Guide](doc/build_en.md) ([中文](doc/build.md)) — Docker image set, build steps, CI automated builds
 - [Design Intent and Development History](doc/design-and-history_en.md) ([中文](doc/design-and-history.md)) — design goals, architecture layers, major development history, and pitfalls solved in this fork
-- [Geosite Configuration Guide](doc/geosite-config_en.md) ([中文](doc/geosite-config.md)) — full syntax and parameters of `geosite-updater` / `geosite-dat` / `geosite-set` / `domain-rules`
+- [Geosite Configuration Guide](doc/geosite-config_en.md) ([中文](doc/geosite-config.md)) — full syntax and parameters of `geosite-updater` / `geosite-dat` / `geosite-set` / `geosite-db` / `domain-rules`
+- [GeoSite DB and Core Domain Selectors](doc/geosite-db.md) — binary database integration, selective loading, priority and hot update
+- [geosite-db and Domain Matching Design Memo](doc/geosite-db-design-memo.md) — original design decisions and semantics (Chinese)
 - [Config Path Resolution](doc/config-paths_en.md) ([中文](doc/config-paths.md)) — path-resolution bases and defaults for config directives and CLI arguments; prefer absolute paths in deployments
 - [From Slot Model to Action Abstraction](doc/inspect-pro-max-design_en.md) ([中文](doc/inspect-pro-max-design.md)) — where the 18 rule slots come from and where they fall short, why an action abstraction is needed, plus phase-1 trace implementation notes
 - [Rule Inspect DAG Model](doc/smartdns-rule-inspect-dag_en.md) ([中文](doc/smartdns-rule-inspect-dag.md)) — semantics, execution order, dependency matrix, event contract, and acceptance matrices for the 16 actions

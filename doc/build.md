@@ -10,26 +10,28 @@
 | --- | --- | --- |
 | `Dockerfile.builder-base` | 预置编译环境 | musl 工具链、Rust + bindgen、静态 OpenSSL / libcurl（/opt），每架构构建一次 |
 | `Dockerfile.builder` | 开发/运行镜像 | 动态链接二进制 + UI 插件，可挂载调试 |
-| `Dockerfile.release` | 发布镜像 | 全静态链接，内嵌 `examples/conf` 示例配置与 WebUI 静态文件，单架构仅约 33MB |
+| `Dockerfile.release` | 发布镜像 | 全静态链接，内嵌 `examples/conf` 示例配置、WebUI 静态文件与预置 `geosite-db.dat`，单架构约 46MB |
 
 ## 构建步骤
 
 ```shell
-# 1) 编译环境镜像（每架构构建一次，约 5 分钟）
-docker buildx build -f Dockerfile.builder-base --platform linux/amd64 -t smartdns-builder-amd64-base .
-docker buildx build -f Dockerfile.builder-base --platform linux/arm64 -t smartdns-builder-arm64-base .
+# 1) 编译环境镜像（每架构构建一次，原生约 5 分钟；跨架构 QEMU 模拟约 18 分钟）
+#    加 --load 确保镜像进入本地 docker images，供后续 FROM 使用
+docker buildx build --load -f Dockerfile.builder-base --platform linux/amd64 -t smartdns-builder-amd64-base .
+docker buildx build --load -f Dockerfile.builder-base --platform linux/arm64 -t smartdns-builder-arm64-base .
 
 # 或者直接拉取 CI 预构建好的编译环境镜像（免装任何编译工具链，包可见性为 Public 时无需登录）：
 docker pull ghcr.io/onion83/smartdns-pro-max-builder-base:amd64
 docker tag  ghcr.io/onion83/smartdns-pro-max-builder-base:amd64 smartdns-builder-amd64-base
 # arm64 同理（-builder-base:arm64 → smartdns-builder-arm64-base）
+# CI 还发布了按源码哈希命名的不可变标签，如 :amd64-8b64f63cded4，便于固定复现
 
 # 2) 运行镜像（约 2 分钟）
-docker buildx build -f Dockerfile.builder --platform linux/amd64 -t smartdns-dynamic-amd64 .
-docker buildx build -f Dockerfile.builder --platform linux/arm64 -t smartdns-dynamic-arm64 .
+docker buildx build --load -f Dockerfile.builder --platform linux/amd64 -t smartdns-dynamic-amd64 .
+docker buildx build --load -f Dockerfile.builder --platform linux/arm64 -t smartdns-dynamic-arm64 .
 
-# 3) 发布镜像（全静态，内嵌示例配置与 WebUI）
-docker buildx build -f Dockerfile.release --platform linux/amd64 -t smartdns-release-amd64 .
+# 3) 发布镜像（全静态，内嵌示例配置、WebUI 与预置 geosite-db.dat）
+docker buildx build --load -f Dockerfile.release --platform linux/amd64 -t smartdns-release-amd64 .
 ```
 
 发布镜像的 WebUI 静态文件来自构建上下文的 `www-out/`（已 gitignore）：在
@@ -49,8 +51,8 @@ docker run -d --name smartdns-pro-max --restart always \
 
 - 数据卷：`/smartdns/conf`（主配置 + 子配置，首次运行自动灌入示例）、
   `/smartdns/db`（插件数据库）、`/smartdns/cache`（DNS 缓存文件）、
-  `/smartdns/geosite`（geosite 订阅缓存）、`/smartdns/www`（WebUI 静态文件）；
-  插件 `/smartdns/smartdns_ui.so` 由镜像内置
+  `/smartdns/geosite`（geosite 订阅缓存，镜像已预置 `geosite-db.dat` 供冷启动免下载）、
+  `/smartdns/www`（WebUI 静态文件）；插件 `/smartdns/smartdns_ui.so` 由镜像内置
 - 持久化与升级语义见主 README「快速体验」第 4 条
 
 ## 架构选择（TARGETARCH）

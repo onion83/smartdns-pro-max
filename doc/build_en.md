@@ -10,27 +10,30 @@ All three Dockerfiles support both `amd64` / `arm64` (buildx selects the archite
 | --- | --- | --- |
 | `Dockerfile.builder-base` | Prebuilt build environment | musl toolchain, Rust + bindgen, static OpenSSL / libcurl (/opt); built once per architecture |
 | `Dockerfile.builder` | Development/runtime image | dynamically linked binary + UI plugin, mount-friendly for debugging |
-| `Dockerfile.release` | Release image | fully static, ships `examples/conf` sample configs and the WebUI static files, ~33MB per architecture |
+| `Dockerfile.release` | Release image | fully static, ships `examples/conf` sample configs, WebUI static files and pre-seeded `geosite-db.dat`, ~46MB per architecture |
 
 ## Build Steps
 
 ```shell
-# 1) Build environment image (once per architecture, ~5 min)
-docker buildx build -f Dockerfile.builder-base --platform linux/amd64 -t smartdns-builder-amd64-base .
-docker buildx build -f Dockerfile.builder-base --platform linux/arm64 -t smartdns-builder-arm64-base .
+# 1) Build environment image (once per architecture, ~5 min native;
+#    ~18 min under QEMU emulation for cross-architecture builds)
+#    --load puts the image into local docker images so later FROM can find it
+docker buildx build --load -f Dockerfile.builder-base --platform linux/amd64 -t smartdns-builder-amd64-base .
+docker buildx build --load -f Dockerfile.builder-base --platform linux/arm64 -t smartdns-builder-arm64-base .
 
 # Or simply pull the CI-prebuilt toolchain image (no compiler toolchain to
 # install locally; no login needed when the package is Public):
 docker pull ghcr.io/onion83/smartdns-pro-max-builder-base:amd64
 docker tag  ghcr.io/onion83/smartdns-pro-max-builder-base:amd64 smartdns-builder-amd64-base
 # same for arm64 (-builder-base:arm64 → smartdns-builder-arm64-base)
+# CI also publishes immutable source-hash tags like :amd64-8b64f63cded4 for reproducible pins
 
 # 2) Runtime image (~2 min)
-docker buildx build -f Dockerfile.builder --platform linux/amd64 -t smartdns-dynamic-amd64 .
-docker buildx build -f Dockerfile.builder --platform linux/arm64 -t smartdns-dynamic-arm64 .
+docker buildx build --load -f Dockerfile.builder --platform linux/amd64 -t smartdns-dynamic-amd64 .
+docker buildx build --load -f Dockerfile.builder --platform linux/arm64 -t smartdns-dynamic-arm64 .
 
-# 3) Release image (fully static, with sample configs and WebUI baked in)
-docker buildx build -f Dockerfile.release --platform linux/amd64 -t smartdns-release-amd64 .
+# 3) Release image (fully static, with sample configs, WebUI and pre-seeded geosite-db.dat)
+docker buildx build --load -f Dockerfile.release --platform linux/amd64 -t smartdns-release-amd64 .
 ```
 
 The release image's WebUI static files come from `www-out/` in the build context
@@ -51,8 +54,9 @@ docker run -d --name smartdns-pro-max --restart always \
 
 - Volumes: `/smartdns/conf` (main + sub-configs, seeded with the sample configs on
   first run), `/smartdns/db` (plugin database), `/smartdns/cache` (DNS cache file),
-  `/smartdns/geosite` (geosite subscription cache), `/smartdns/www` (WebUI static
-  files); the plugin `/smartdns/smartdns_ui.so` is baked into the image
+  `/smartdns/geosite` (geosite subscription cache, pre-seeded with `geosite-db.dat`
+  for cold start without downloading), `/smartdns/www` (WebUI static files); the
+  plugin `/smartdns/smartdns_ui.so` is baked into the image
 - Persistence and upgrade semantics: see "Quick Start" item 4 in the main README
 
 ## Architecture Selection (TARGETARCH)

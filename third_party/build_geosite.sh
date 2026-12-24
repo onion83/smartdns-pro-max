@@ -7,7 +7,7 @@ mode=${1:-static}
 case "$mode" in static|dynamic|both) ;; *) echo "Usage: $0 [static|dynamic|both]" >&2; exit 2 ;; esac
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-revision=${GEOSITE_COMMIT:-9b7b5413939579068fd151ce1d99de4dd85df297}
+revision=${GEOSITE_COMMIT:-674a325624d7f83f0f25ce70442f15439db284e7}
 install_dir=${LOCAL_GEOSITE_INSTALL:-"$script_dir/geosite/install"}
 source_dir=${GEOSITE_SOURCE_DIR:-"$script_dir/geosite/source"}
 core_header=${SMARTDNS_GEOSITE_HEADER:-"$script_dir/../src/include/smartdns/geosite.h"}

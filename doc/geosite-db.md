@@ -14,7 +14,7 @@ make WITH_GEOSITE_DB=0
 
 默认 `WITH_GEOSITE_DB=auto`：pkg-config 找到 PCRE2 >= 10.42 时构建库，默认 `GEOSITE_LINK=static` 将 `libgeosite.a` 和 `libpcre2-8.a` 链入主程序，运行时无需这两个共享库。静态 PCRE2 归档缺失时构建失败，不会退回动态链接。`make geosite-lib` 可单独生成所选模式的库。`GEOSITE_LINK=dynamic` 构建并在运行时加载 `libgeosite.so`，但 PCRE2 仍静态编入该共享库。动态查找顺序为 Linux 可执行文件旁的 `libgeosite.so`，随后系统动态库搜索路径；不会从当前工作目录任意加载。旧版缺少 selector ABI 的库会明确报不兼容。
 
-`third_party/build_geosite.sh` 从独立的 [geosite-inspector](https://github.com/onion83/geosite-inspector) 仓库获取固定提交 `9b7b5413939579068fd151ce1d99de4dd85df297`，在忽略的 `third_party/geosite/` 缓存中构建，然后只将库、公共头文件和 MIT 许可证安装到 `third_party/geosite/install/`。SmartDNS 仓库只保留构建脚本和供核心编译使用的公开 API 头文件，不提交独立项目的实现源码。脚本会校验头文件与固定版本一致，并按编译器目标区分构建产物。可用 `LOCAL_GEOSITE_INSTALL` 指定安装前缀、`GEOSITE_SOURCE_DIR` 指定本地干净检出；更新固定提交时须同步更新公开头文件。
+`third_party/build_geosite.sh` 从独立的 [geosite-inspector](https://github.com/onion83/geosite-inspector) 仓库获取固定提交 `674a325624d7f83f0f25ce70442f15439db284e7`，在忽略的 `third_party/geosite/` 缓存中构建，然后只将库、公共头文件和 MIT 许可证安装到 `third_party/geosite/install/`。SmartDNS 仓库只保留构建脚本和供核心编译使用的公开 API 头文件，不提交独立项目的实现源码。脚本会校验头文件与固定版本一致，并按编译器目标区分构建产物。可用 `LOCAL_GEOSITE_INSTALL` 指定安装前缀、`GEOSITE_SOURCE_DIR` 指定本地干净检出；更新固定提交时须同步更新公开头文件。
 
 `make install WITH_GEOSITE_DB=1 GEOSITE_LINK=dynamic` 将共享库装到 SLIBDIR。动态模式手工部署可将库放在 smartdns 旁边。静态模式不安装独立库。PCRE2 静态库须匹配目标架构和 libc。现有 OpenSSL/libcurl 静态构建选项保持不变；本机回归用系统动态 OpenSSL/libcurl，不是交付静态发行包。当前 SmartDNS 集成目标是 Linux；独立库的 macOS/Windows 构建支持见独立项目文档。
 

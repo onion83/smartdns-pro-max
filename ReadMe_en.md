@@ -70,7 +70,7 @@ docker run -d --name smartdns-pro-max --restart always \
 ![New dashboard](doc/smartdns-pro-max_new-dashboard.png)
 
 - **Database maintenance**: the settings/statistics database `smartdns.db` and the query-log database `smartdns-log.db` are split; legacy single-file databases are automatically split and migrated on startup. On OpenWrt, settings can live on flash while query logs can be kept in RAM. The sidebar "Database Maintenance" page shows the database path, record count and size, and supports:
-  - **Online backup**: creates `backup-YYYYMMDDHHMM.db` (atomic rename from a temporary file in the same directory), lists backups and deletes old ones; the page also shows manual restore steps (automatic restore is not implemented yet);
+  - **Online backup**: creates paired `*-log.db` and `*-settings.db` exports (compatible with legacy naming, atomic rename from a temporary file in the same directory), lists backups, deletes old ones, and supports integrity check (`quick_check`); the page also shows manual restore steps (automatic restore is not implemented yet);
   - **Old-record cleanup**: purge expired logs with a 7 / 14 / 21-day retention period;
   - **Recalculate statistics**: scan current query records to rebuild hourly / daily statistics and Top lists, syncing cumulative counters;
   - **Compact database**: run `VACUUM` to reclaim disk space from deleted records, showing before / after sizes and reclaimed space;
@@ -78,7 +78,7 @@ docker run -d --name smartdns-pro-max --restart always \
 
 ![Database maintenance](doc/smartdns-pro-max_database-maintenance.png)
 
-- **Geosite domain routing**: introduce local lists or remote URLs via `geosite-dat`, combine multiple sources with `geosite-set`, and apply different rules via `domain-rules`. For V2Ray-style binary `geosite.dat`, `geosite-db` delegates decoding and category matching to the standalone [libgeosite](https://github.com/onion83/geosite-inspector) library; `domain-rules /geosite-db:TAG[@ATTR]/` decodes only categories referenced by active selectors instead of loading the whole database. `geosite-updater` downloads automatically on a schedule and detects changes via ETag / mtime / crc32 / md5, hot-reloading only when content changes; the WebUI `geosite.dat*` entry triggers manual checks and displays original/loaded statistics. Each `geosite-dat` can have its own pull interval to fit the update frequency of different lists. Complete syntax in the [Geosite Configuration Guide](doc/geosite-config_en.md), [GeoSite DB and Core Domain Selectors](doc/geosite-db.md), and the [geosite-db Design Memo](doc/geosite-db-design-memo.md) (Chinese)
+- **Geosite domain routing**: introduce local lists or remote URLs via `geosite-dat`, combine multiple sources with `geosite-set`, and apply different rules via `domain-rules`. For V2Ray-style binary `geosite.dat`, `geosite-db` delegates decoding and category matching to the standalone [libgeosite](https://github.com/onion83/geosite-inspector) library; `domain-rules /geosite-db:TAG[@ATTR]/` decodes only categories referenced by active selectors instead of loading the whole database. `geosite-updater` downloads automatically on a schedule and detects changes via ETag / mtime / crc32 / md5, hot-reloading only when content changes; the WebUI `geosite.dat*` entry triggers manual checks and displays original/loaded statistics. Each `geosite-dat` can have its own pull interval to fit the update frequency of different lists. Complete syntax in the [Geosite Configuration Guide](doc/geosite-config_en.md), [GeoSite DB and Core Domain Selectors](doc/geosite-db_en.md), and the [geosite-db Design Memo](doc/geosite-db-design-memo.md) (Chinese)
 
 ![Geosite data viewer](doc/smartdns-pro-max_geosite-data-viewer.png)
 
@@ -190,7 +190,7 @@ docker pull ghcr.io/onion83/smartdns-pro-max-builder-base:amd64
 docker tag  ghcr.io/onion83/smartdns-pro-max-builder-base:amd64 smartdns-builder-amd64-base
 
 # Release image (fully static, with sample configs and WebUI baked in):
-docker buildx build -f Dockerfile.release --platform linux/amd64 -t smartdns-release-amd64 .
+docker buildx build --load -f Dockerfile.release --platform linux/amd64 -t smartdns-release-amd64 .
 ```
 
 For the full three-step build flow, Dockerfile overview, and GitHub Actions automated
@@ -204,8 +204,9 @@ SmartDNS also provides packaging scripts (`package/build-pkg.sh`) for LuCI, Debi
 - [Build Guide](doc/build_en.md) ([中文](doc/build.md)) — Docker image set, build steps, CI automated builds
 - [Design Intent and Development History](doc/design-and-history_en.md) ([中文](doc/design-and-history.md)) — design goals, architecture layers, major development history, and pitfalls solved in this fork
 - [Geosite Configuration Guide](doc/geosite-config_en.md) ([中文](doc/geosite-config.md)) — full syntax and parameters of `geosite-updater` / `geosite-dat` / `geosite-set` / `geosite-db` / `domain-rules`
-- [GeoSite DB and Core Domain Selectors](doc/geosite-db.md) — binary database integration, selective loading, priority and hot update
+- [GeoSite DB and Core Domain Selectors](doc/geosite-db_en.md) ([中文](doc/geosite-db.md)) — binary database integration, selective loading, priority and hot update
 - [geosite-db and Domain Matching Design Memo](doc/geosite-db-design-memo.md) — original design decisions and semantics (Chinese)
+- [Safe Config Updates](doc/safe-config-updates_en.md) ([中文](doc/safe-config-updates.md)) — pre-commit validation, atomic writes, and config API regression tests
 - [Config Path Resolution](doc/config-paths_en.md) ([中文](doc/config-paths.md)) — path-resolution bases and defaults for config directives and CLI arguments; prefer absolute paths in deployments
 - [From Slot Model to Action Abstraction](doc/inspect-pro-max-design_en.md) ([中文](doc/inspect-pro-max-design.md)) — where the 18 rule slots come from and where they fall short, why an action abstraction is needed, plus phase-1 trace implementation notes
 - [Rule Inspect DAG Model](doc/smartdns-rule-inspect-dag_en.md) ([中文](doc/smartdns-rule-inspect-dag.md)) — semantics, execution order, dependency matrix, event contract, and acceptance matrices for the 16 actions

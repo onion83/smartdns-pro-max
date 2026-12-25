@@ -48,14 +48,15 @@
 | `odhcpd-lease-file` | 文件 | 主配置目录 | 无 | |
 | `plugin` | 插件库文件 | 裸文件名：固定系统目录列表 → 主配置目录；含 `/`：主配置目录 | 无 | 见下方搜索顺序 |
 | `smartdns-ui.www-root` | 目录 | 主配置目录 | `/usr/share/smartdns/wwwroot` | WebUI 静态文件根目录 |
-| `geosite-updater -d/--data-dir` | 目录 | 原样（运行期 cwd） | `{cwd}/data`（`getcwd()` 失败时回退主 `data-dir`） | geosite 缓存与 `geosite-dat` 相对路径的基准 |
+| `geosite-updater -d/--data-dir` | 目录 | 原样（运行期 cwd） | `{cwd}/data`（`getcwd()` 失败时回退主 `data-dir`） | `geosite-dat` 缓存/相对路径与 `geosite-db` 的基准 |
+| `geosite-db` | 文件 / URL | 相对路径以 `geosite-updater -data-dir` 为基准 | 无（仅允许声明一次） | URL 源固定缓存到 `<data-dir>/geosite-db.dat` |
 
 ### 插件命令行参数（`plugin smartdns_ui.so [args]`）
 
 | 参数 | 值类型 | 相对路径基准 | 默认值 | 说明 |
 |---|---|---|---|---|
 | `-r` / `--www-root` | 目录 | 原样（运行期 cwd） | 覆盖 `smartdns-ui.www-root` / 内置默认 | 优先级高于配置文件 |
-| `--data-dir` | 目录 | 原样（运行期 cwd） | 主配置 `data-dir`（`dns_conf_get_data_dir()`） | 数据库文件 `<data_path>/smartdns.db` |
+| `--data-dir` | 目录 | 原样（运行期 cwd） | 主配置 `data-dir`（`dns_conf_get_data_dir()`） | 设置/统计库 `<data_path>/smartdns.db` 与查询日志库 `<data_path>/smartdns-log.db` |
 
 ### `plugin` 裸文件名搜索顺序（64 位）
 
@@ -76,6 +77,14 @@
 - `../...`：`<data-dir>/../...`（直接拼接，不做规范化）；
 - 裸文件名：`<data-dir>/<文件名>`；
 - URL：缓存到 `<data-dir>/<domain>-<filename>` 或 `<data-dir>/geosite-<name>.list`，目录不存在时自动 `mkdir`。
+
+### `geosite-db` 文件路径
+
+同样以 `geosite-updater` 的 `data-dir` 为基准解析：
+
+- `/...` 绝对路径：原样；
+- `./...` / `../...` / 裸文件名：相对 `<data-dir>` 解析；
+- URL：固定原子发布到 `<data-dir>/geosite-db.dat`（目录不存在时自动 `mkdir`）。
 
 ## 三、需要注意的隐藏行为
 

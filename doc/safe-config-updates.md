@@ -1,5 +1,7 @@
 # WebUI 配置保存和测试
 
+> English version: [safe-config-updates_en.md](safe-config-updates_en.md)
+
 配置文件 API 只允许访问主配置目录内的普通文件：路径规范化后检查目录边界，拒绝 `..` 路径组件及指向目录外的符号链接。目录外的 include 仍可由 SmartDNS 加载，但不能通过此 API 编辑。
 
 保存流程在后端串行执行：

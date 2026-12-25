@@ -115,8 +115,9 @@ sudo tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz -C /
 
 - [构建指南](doc/build.md)（[English](doc/build_en.md)）
 - [Geosite 配置说明](doc/geosite-config.md)（[English](doc/geosite-config_en.md)）
-- [GeoSite 数据库与核心域名选择器](doc/geosite-db.md)
+- [GeoSite 数据库与核心域名选择器](doc/geosite-db.md)（[English](doc/geosite-db_en.md)）
 - [geosite-db 与域名匹配设计备忘](doc/geosite-db-design-memo.md)
+- [WebUI 安全配置保存与测试](doc/safe-config-updates.md)（[English](doc/safe-config-updates_en.md)）
 - [配置路径解析说明](doc/config-paths.md)（[English](doc/config-paths_en.md)）
 - [设计意图与开发历史](doc/design-and-history.md)（[English](doc/design-and-history_en.md)）
 - [从分槽模型到 action 抽象](doc/inspect-pro-max-design.md)（[English](doc/inspect-pro-max-design_en.md)）

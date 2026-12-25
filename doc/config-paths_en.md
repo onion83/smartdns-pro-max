@@ -48,14 +48,15 @@ This document records the path-resolution base and default values for every Smar
 | `odhcpd-lease-file` | file | main config directory | none | |
 | `plugin` | plugin library file | bare filename: fixed system directory list → main config directory; containing `/`: main config directory | none | see search order below |
 | `smartdns-ui.www-root` | directory | main config directory | `/usr/share/smartdns/wwwroot` | WebUI static-file root |
-| `geosite-updater -d/--data-dir` | directory | verbatim (runtime cwd) | `{cwd}/data` (falls back to main `data-dir` if `getcwd()` fails) | base for geosite cache and `geosite-dat` relative paths |
+| `geosite-updater -d/--data-dir` | directory | verbatim (runtime cwd) | `{cwd}/data` (falls back to main `data-dir` if `getcwd()` fails) | base for `geosite-dat` cache/relative paths and `geosite-db` |
+| `geosite-db` | file / URL | relative to `geosite-updater -data-dir` | none (single declaration only) | URL sources are always cached at `<data-dir>/geosite-db.dat` |
 
 ### Plugin command-line arguments (`plugin smartdns_ui.so [args]`)
 
 | Argument | Value type | Relative-path base | Default | Notes |
 |---|---|---|---|---|
 | `-r` / `--www-root` | directory | verbatim (runtime cwd) | overrides `smartdns-ui.www-root` / built-in default | takes precedence over the config file |
-| `--data-dir` | directory | verbatim (runtime cwd) | main `data-dir` (`dns_conf_get_data_dir()`) | database file is `<data_path>/smartdns.db` |
+| `--data-dir` | directory | verbatim (runtime cwd) | main `data-dir` (`dns_conf_get_data_dir()`) | split DBs: `<data_path>/smartdns.db` (settings/stats) and `<data_path>/smartdns-log.db` (query logs) |
 
 ### `plugin` bare-filename search order (64-bit)
 
@@ -76,6 +77,14 @@ Resolved against the `geosite-updater` data-dir (see the table above):
 - `../...`: `<data-dir>/../...` (concatenated directly, no normalization);
 - bare filename: `<data-dir>/<filename>`;
 - URL: cached to `<data-dir>/<domain>-<filename>` or `<data-dir>/geosite-<name>.list`; the directory is `mkdir`'d if missing.
+
+### `geosite-db` file paths
+
+Resolved against the same `geosite-updater` `data-dir`:
+
+- `/...` absolute path: kept as-is;
+- `./...` / `../...` / bare filename: resolved relative to `<data-dir>`;
+- URL: atomically published to `<data-dir>/geosite-db.dat` (the directory is `mkdir`'d if missing).
 
 ## 3. Hidden Behaviors to Watch For
 

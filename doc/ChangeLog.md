@@ -2,6 +2,36 @@
 
 > SmartDNS Pro Max（`feature/geosite` 分支）变更记录。按日期倒序排列。
 
+## 2026-12-26：libgeosite 性能优化与前端工具链升级
+
+### libgeosite 性能优化（[geosite-inspector](https://github.com/onion83/geosite-inspector) `c6a6913`）
+
+- `third_party/build_geosite.sh` 的 pinned revision 升级至 `c6a6913`，引入 PCRE2 栈竞技场分配、分类选择器保留与匹配上限：
+  - 正则匹配每次查询 malloc 从 3 次降至 1 次；在真实 12.1 MB `geosite.dat`（1571 组 / 587,439 条规则）上，正则分类吞吐提升约 34%–39%。
+  - `gs_reload()` 不再丢失分类过滤，热重载耗时约 300 ms → 150 ms、malloc 减少约 43%，同时修复重载后退化成全量加载的正确性问题。
+  - 新增 PCRE2 匹配/深度/堆上限防止 ReDoS，补齐非法选择器校验与对应回归测试。
+
+### WebUI 前端工具链（`smartdns-webui` `feature/geosite`）
+
+- 依赖全量升级：Next.js 16、React 19、MUI 9、Vitest 5、ESLint 10（`import-x` / `unicorn 81`）；类型检查切换至 `tsrs --noEmit`，`prebuild` 统一执行 `lint` + `typecheck`。
+- 清理旧 MUI 深路径、过期 `/smartdns/data` 路径与死代码；CI 类型解析显式声明 `node` / `next`，`npm audit` 漏洞清零。
+
+### 文档
+
+- 同步更新中英文 README、配置路径、设计沿革、Geosite 配置与数据库说明，并补充 `geosite-db_en.md`、`safe-config-updates_en.md`。
+
+## 2026-12-25：Docker 镜像统一与稳定性修复
+
+### Docker 与 CI
+
+- **镜像与路径统一**（`ef743493`）：统一三份 Dockerfile 与示例配置的 `/smartdns` 目录布局，运行基础镜像升级为 Alpine 3.25，发布镜像构建期预置 `/smartdns/geosite/geosite-db.dat` 供冷启动直接使用。
+- **构建与运行时修复**（`71eea83e`、`754be045`、`c0642dfc`、`1264178d`）：CI 的 `builder-base` 缓存改为按源码哈希命名；`Dockerfile.builder` 动态运行层补装 `brotli-libs`；`Dockerfile.release` 保持 `/smartdns/www` 内嵌于镜像（不再声明为 volume），避免升级后 WebUI 被旧卷冻结；[构建指南](build.md) 补充 `docker buildx build --load` 说明。
+
+### 核心稳定性与上游同步
+
+- **监控重启与生命周期修复**（`6dc4e6e7`）：恢复 `_smartdns_run_monitor()` 监控重启机制，修复 `cname.c`、`server_http2.c` 与 `smartdns.c` 中的 DNS 请求生命周期问题并补充回归用例。
+- **合并上游 master**（`9d9d8db3`、`2cbdeab3`、`2f3a4372`）：合入多跳 CNAME loop 检测（返回 `SERVFAIL`）及 HTTP/2 缺失方法时的线程 CPU 自旋测试。
+
 ## 2026-12-24：geosite-db 二进制数据库与 WebUI 维护闭环
 
 本次涉及 SmartDNS 后端、Rust 插件与 WebUI 前端；发布前整理文档与示例配置一并记录。

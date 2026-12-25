@@ -1,5 +1,7 @@
 # GeoSite 数据库与核心域名选择器
 
+> English version: [geosite-db_en.md](geosite-db_en.md)
+
 已合入 `feature/geosite` 分支。库项目为 [geosite-inspector](https://github.com/onion83/geosite-inspector)，动态库为 `libgeosite`，CLI 为 `geosite-inspector`；设计阶段的原始语义记录见 [geosite-db 与域名匹配设计备忘](geosite-db-design-memo.md)。
 
 ## 构建与部署

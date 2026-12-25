@@ -128,6 +128,16 @@ Change scale (relative to upstream `origin/master`, as of 2026-11):
 | `9851705` / `7a4aeb1` (webui) | Rule inspector draws the DAG from `role` / `parent`; fixes routing of parallel joins |
 | `d87c38d` / `f7dd051` / `cdfeb6b` / `342100e` | Docs: shared query pipeline, QUIC / H3 verification, main-timer analysis |
 
+### Late December 2026 — Database Split, Safe Config Updates, and `geosite-db`
+
+| Commit | Content |
+|--------|---------|
+| `1b378115` etc. | Split settings/stats DB (`smartdns.db`) from query-log DB (`smartdns-log.db`); added `/api/database/{info,backup,backups,cleanup,check,vacuum,recalculate}` APIs and draggable dashboard charts |
+| `683402f2` | Added global/rule-level `soa-ttl` (with `minimum` lifting) and single/batch `DELETE /api/cache/domains` |
+| `81d58ffb` / `d25b2b59` | Config saves switched to full-context pre-commit validation (`SMARTDNS_INTERNAL_CONFIG_CHECK=1`) + atomic rename; geosite adopted a strict shared parser and atomic private-candidate publishing |
+| `8e72a49d` / `c2632d8e` | Integrated standalone `libgeosite` for selective `geosite-db` category loading plus core `/keyword:` and `/regexp:` selectors, and added WebUI `geosite.dat*` maintenance/stats |
+| `ef743493` / `6dc4e6e7` / `9d9d8db3` | Unified Docker `/smartdns` layout on Alpine 3.25 with pre-seeded `geosite-db.dat`; restored monitored restart and added multi-hop CNAME loop detection (`SERVFAIL`) |
+
 ---
 
 ## 3. Key Problems and Solutions
@@ -203,6 +213,11 @@ geosite's separate threads exist only to keep blocking downloads off the DNS pat
   next cycle.
 - Solution: reset the `last_update` timer on the "no change" branch in both the
   URL download and local-file detection paths.
+- **Subsequent refinement:** later refactors cleanly separated the two timestamps so file
+  change-detection baselines are never clobbered — `last_check` gates the polling `interval`,
+  while `last_update` holds the file mtime/hash baseline (or last URL download time) and is
+  never overwritten with wall-clock time. See [geosite-config_en.md](geosite-config_en.md)
+  for current behavior.
 
 ### 3.3 Stability (crashes)
 

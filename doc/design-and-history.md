@@ -115,6 +115,16 @@
 | `9851705` / `7a4aeb1` (webui) | 规则检查器按 `role` / `parent` 绘制 DAG；修正并列 join 的走线 |
 | `d87c38d` / `f7dd051` / `cdfeb6b` / `342100e` | 文档同步：共用查询管线、QUIC / H3 实测、主定时器分析 |
 
+### 2026-12 下旬 — 数据库拆分、安全保存与 geosite-db 二进制引擎
+
+| 提交 | 内容 |
+|------|------|
+| `1b378115` 等 | 设置/统计库（`smartdns.db`）与查询日志库（`smartdns-log.db`）拆分；新增 `/api/database/{info,backup,backups,cleanup,check,vacuum,recalculate}` 维护接口与 WebUI 可拖拽仪表盘图表 |
+| `683402f2` | 新增全局/规则级 `soa-ttl` 配置（及 `minimum` 抬升）与 `DELETE /api/cache/domains` 单条/批量删除 |
+| `81d58ffb` / `d25b2b59` | 配置保存改为完整主配置上下文预校验（`SMARTDNS_INTERNAL_CONFIG_CHECK=1`）+ 原子替换；Geosite 改用严格共享解析器与私有候选原子发布 |
+| `8e72a49d` / `c2632d8e` | 引入独立 `libgeosite` 实现 `geosite-db` 按需分类加载与 `/keyword:`、`/regexp:` 核心选择器，WebUI 新增 `geosite.dat*` 维护与统计入口 |
+| `ef743493` / `6dc4e6e7` / `9d9d8db3` | Docker 统一 `/smartdns` 布局、Alpine 3.25 运行时与预置 `geosite-db.dat`；修复 monitored restart 与多跳 CNAME loop 检测（返回 `SERVFAIL`） |
+
 ---
 
 ## 3. 关键问题与解决方案
@@ -179,6 +189,9 @@ epoll 主循环（100 ms 基础节拍）
   导致下一次周期到达后立即重复触发下载检测。
 - 方案：分别在 URL 下载与本地文件两条检测路径上，于「无变更」分支中重置
   `last_update` 计时。
+- **后续演进说明**：为避免覆盖文件变更检测基准，后续重构将两个时间戳彻底拆分——`last_check`
+  仅作 `interval` 周期门控，`last_update` 保持为文件 mtime/hash 基准（或 URL 上次下载时间），
+  不再用当前墙钟时间覆盖 `last_update`。现行语义以 [geosite-config.md](geosite-config.md) 为准。
 
 ### 3.3 稳定性（崩溃类）
 

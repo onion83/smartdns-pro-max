@@ -22,6 +22,8 @@
 #include "rule_trace.h"
 #include "rules.h"
 
+#define DNS_LOCAL_CNAME_MAX_HOPS 32
+
 static void _dns_server_finish_ip_rule_cname(struct dns_request *request)
 {
 	if (atomic_dec_and_test(&request->ip_rule_cname_wait)) {
@@ -37,6 +39,9 @@ static DNS_CHILD_POST_RESULT _dns_server_process_ip_rule_cname_callback(struct d
 		return DNS_CHILD_POST_SKIP;
 	}
 
+	if (child_request->rcode == DNS_RC_SERVFAIL && child_request->no_cache) {
+		request->no_cache = 1;
+	}
 	if (child_request->rcode == DNS_RC_NOERROR && child_request->has_ip && !child_request->force_soa) {
 		unsigned long bucket;
 		struct dns_ip_address *addr_map;
@@ -161,6 +166,9 @@ static DNS_CHILD_POST_RESULT _dns_server_process_cname_callback(struct dns_reque
 	if (_dns_server_request_copy(request, child_request) != 0) {
 		return DNS_CHILD_POST_FAIL;
 	}
+	if (child_request->rcode == DNS_RC_SERVFAIL && child_request->no_cache) {
+		request->no_cache = 1;
+	}
 	if (child_request->rcode == DNS_RC_NOERROR && request->conf->dns_force_no_cname == 0 &&
 		child_request->has_soa == 0) {
 		safe_strncpy(request->cname, child_request->domain, sizeof(request->cname));
@@ -223,6 +231,13 @@ int _dns_server_process_cname_pre(struct dns_request *request)
 	return 0;
 }
 
+static int _dns_server_cname_is_subdomain(const char *domain, const char *parent)
+{
+	size_t len = strlen(domain);
+	size_t suffix = strlen(parent);
+	return len > suffix && domain[len - suffix - 1] == '.' && strcasecmp(domain + len - suffix, parent) == 0;
+}
+
 int _dns_server_process_cname(struct dns_request *request)
 {
 	struct dns_cname_rule *cname = NULL;
@@ -253,6 +268,24 @@ int _dns_server_process_cname(struct dns_request *request)
 		return 0;
 	}
 
+	/* A child joining an ancestor's pending query would wait for itself.
+	 * Only follow local CNAME edges, not other types of child requests. */
+	int depth = 0;
+	for (struct dns_request *ancestor = request; ancestor; ancestor = ancestor->parent_request) {
+		if (++depth > DNS_LOCAL_CNAME_MAX_HOPS || strcasecmp(cname->cname, ancestor->domain) == 0) {
+			if (ancestor == request && !_dns_server_is_dns_rule_extract_match(request, DOMAIN_RULE_CNAME)) {
+				/* The target inherited the same suffix rule. Resolve it normally. */
+				return 0;
+			}
+			request->rcode = DNS_RC_SERVFAIL;
+			request->no_cache = 1;
+			return 1;
+		}
+		if (ancestor->child_callback != _dns_server_process_cname_callback) {
+			break;
+		}
+	}
+
 	tlog(TLOG_INFO, "query %s with cname %s", request->domain, cname->cname);
 
 	struct dns_request *child_request =
@@ -262,39 +295,22 @@ int _dns_server_process_cname(struct dns_request *request)
 		return -1;
 	}
 
-	/* check cname rule loop */
-	struct dns_request *check_request = child_request->parent_request;
+	/* Resolve a target normally if it inherits the same local suffix rule.
+	 * A chain that leaves the suffix and returns is not this fallback. */
 	struct dns_cname_rule *child_cname = _dns_server_get_dns_rule(child_request, DOMAIN_RULE_CNAME);
-
-	/* sub domain rule*/
-	if (child_cname != NULL && strncasecmp(child_request->domain, child_cname->cname, DNS_MAX_CNAME_LEN) == 0) {
-		child_request->domain_rule.rules[DOMAIN_RULE_CNAME] = NULL;
-		child_request->has_cname_loop = 1;
-	}
-
-	/* loop rule */
-	while (check_request != NULL && child_cname != NULL) {
-		struct dns_cname_rule *check_cname = _dns_server_get_dns_rule(check_request, DOMAIN_RULE_CNAME);
-		if (check_cname == NULL) {
-			break;
+	if (child_cname && !_dns_server_is_dns_rule_extract_match(child_request, DOMAIN_RULE_CNAME)) {
+		for (struct dns_request *parent = request; parent; parent = parent->parent_request) {
+			if (_dns_server_get_dns_rule(parent, DOMAIN_RULE_CNAME) == child_cname &&
+				(parent == request || (_dns_server_cname_is_subdomain(request->domain, parent->domain) &&
+									   _dns_server_cname_is_subdomain(child_request->domain, parent->domain)))) {
+				child_request->domain_rule.rules[DOMAIN_RULE_CNAME] = NULL;
+				child_request->has_cname_loop = 1;
+				break;
+			}
+			if (parent->child_callback != _dns_server_process_cname_callback) {
+				break;
+			}
 		}
-
-		if (strstr(child_request->domain, check_request->domain) != NULL &&
-			check_request != child_request->parent_request) {
-			child_request->domain_rule.rules[DOMAIN_RULE_CNAME] = NULL;
-			child_request->has_cname_loop = 1;
-			break;
-		}
-
-		check_request = check_request->parent_request;
-	}
-
-	/* query cname domain  */
-	if (child_request->has_cname_loop == 1 && strncasecmp(request->domain, cname->cname, DNS_MAX_CNAME_LEN) == 0) {
-		request->has_cname_loop = 0;
-		request->domain_rule.rules[DOMAIN_RULE_CNAME] = NULL;
-		tlog(TLOG_DEBUG, "query cname domain %s", request->domain);
-		goto out;
 	}
 
 	child_group_name = _dns_server_get_request_server_groupname(child_request);
@@ -321,13 +337,4 @@ errout:
 	}
 
 	return -1;
-
-out:
-	if (child_request) {
-		child_request->parent_request = NULL;
-		request->child_request = NULL;
-		_dns_server_request_release(child_request);
-		_dns_server_request_release(request);
-	}
-	return 0;
 }

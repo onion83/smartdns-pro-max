@@ -193,3 +193,29 @@ server 127.0.0.1:61053
 	EXPECT_EQ(client.GetAnswer()[0].GetName(), "s.a.com");
 	EXPECT_EQ(client.GetAnswer()[0].GetData(), "4.5.6.7");
 }
+
+TEST_F(Cname, local_cycles_servfail)
+{
+	smartdns::Server server;
+	ASSERT_TRUE(server.Start(R"""(bind 127.0.0.1:60053
+cname /self.test/self.test
+cname /a.test/b.test
+cname /b.test/a.test
+cname /one.test/two.test
+cname /two.test/three.test
+cname /three.test/ONE.test
+cname /left.test/a.right.test
+cname /right.test/b.left.test
+address /healthy.test/192.0.2.10
+server 127.0.0.1:61053
+)"""));
+	smartdns::Client client;
+	for (const char *name : {"self.test", "a.test", "b.test", "one.test", "left.test", "a.test"}) {
+		ASSERT_TRUE(client.Query(name, 60053)) << name;
+		EXPECT_EQ(client.GetStatus(), "SERVFAIL") << name;
+		EXPECT_EQ(client.GetAnswerNum(), 0) << name;
+	}
+	ASSERT_TRUE(client.Query("healthy.test", 60053));
+	EXPECT_EQ(client.GetStatus(), "NOERROR");
+	EXPECT_EQ(client.GetAnswerNum(), 1);
+}

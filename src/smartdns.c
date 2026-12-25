@@ -54,6 +54,7 @@
 #define SMARTDNS_PID_FILE "/run/smartdns.pid"
 #define SMARTDNS_LEGACY_PID_FILE "/var/run/smartdns.pid"
 #define TMP_BUFF_LEN_32 32
+#define SMARTDNS_RESTART_CODE 253
 #define SMARTDNS_CRASH_CODE 254
 
 typedef enum {
@@ -65,6 +66,7 @@ typedef enum {
 static int verbose_screen;
 static int exit_status;
 static int exit_restart;
+static volatile sig_atomic_t exit_stop;
 static char *check_domain_rule_name = NULL;
 static int check_domain_rule_clear_cache = 0;
 static int check_domain_rule_query_all_servers = 0;
@@ -802,6 +804,7 @@ static void _smartdns_exit(void)
 
 static void _sig_exit(int signo)
 {
+	exit_stop = 1;
 	tlog(TLOG_INFO, "stop smartdns by signal %d", signo);
 	dns_server_stop();
 }
@@ -957,20 +960,24 @@ static int _smartdns_init_pre(void)
 	return 0;
 }
 
-static int _smartdns_child_pid = 0;
-static int _smartdns_child_restart = 0;
+static volatile sig_atomic_t _smartdns_child_pid = 0;
+static volatile sig_atomic_t _smartdns_child_restart = 0;
 
 static void _smartdns_run_monitor_sig(int sig)
 {
-	if (_smartdns_child_pid > 0) {
-		if (sig == SIGHUP) {
+	if (sig == SIGHUP) {
+		if (_smartdns_child_pid > 0) {
 			_smartdns_child_restart = 1;
 			kill(_smartdns_child_pid, SIGTERM);
-			return;
 		}
-		kill(_smartdns_child_pid, SIGTERM);
+		return;
 	}
-	waitpid(_smartdns_child_pid, NULL, 0);
+
+	if (_smartdns_child_pid > 0) {
+		kill(_smartdns_child_pid, SIGTERM);
+		while (waitpid(_smartdns_child_pid, NULL, 0) < 0 && errno == EINTR) {
+		}
+	}
 
 	_exit(0);
 }
@@ -1001,12 +1008,23 @@ static smartdns_run_monitor_ret _smartdns_run_monitor(int restart_when_crash, in
 
 	daemon_kickoff(0, 1);
 
+	sigset_t monitor_signals, old_mask;
+	sigemptyset(&monitor_signals);
+	sigaddset(&monitor_signals, SIGTERM);
+	sigaddset(&monitor_signals, SIGHUP);
+
 restart:
+	/* Publish the new PID before handling a pending stop or reload. */
+	sigprocmask(SIG_BLOCK, &monitor_signals, &old_mask);
 	pid = fork();
 	if (pid < 0) {
+		sigprocmask(SIG_SETMASK, &old_mask, NULL);
 		fprintf(stderr, "fork failed, %s\n", strerror(errno));
 		return SMARTDNS_RUN_MONITOR_ERROR;
 	} else if (pid == 0) {
+		signal(SIGTERM, SIG_DFL);
+		signal(SIGHUP, SIG_DFL);
+		sigprocmask(SIG_SETMASK, &old_mask, NULL);
 		return SMARTDNS_RUN_MONITOR_OK;
 	}
 
@@ -1014,20 +1032,22 @@ restart:
 
 	signal(SIGTERM, _smartdns_run_monitor_sig);
 	signal(SIGHUP, _smartdns_run_monitor_sig);
+	sigprocmask(SIG_SETMASK, &old_mask, NULL);
 	while (true) {
 		pid = waitpid(-1, &status, 0);
 		if (pid == _smartdns_child_pid) {
 			int need_restart = 0;
 			char signalmsg[64] = {0};
 
-			if (_smartdns_child_restart == 1) {
+			_smartdns_child_pid = 0;
+			if (_smartdns_child_restart || (WIFEXITED(status) && WEXITSTATUS(status) == SMARTDNS_RESTART_CODE)) {
 				_smartdns_child_restart = 0;
 				goto restart;
 			}
 
-			if (WEXITSTATUS(status) == SMARTDNS_CRASH_CODE) {
+			if (WIFEXITED(status) && WEXITSTATUS(status) == SMARTDNS_CRASH_CODE) {
 				need_restart = 1;
-			} else if (WEXITSTATUS(status) == 255) {
+			} else if (WIFEXITED(status) && WEXITSTATUS(status) == 255) {
 				fprintf(stderr, "run daemon failed, please check log.\n");
 			} else if (WIFSIGNALED(status)) {
 				switch (WTERMSIG(status)) {
@@ -1071,8 +1091,9 @@ static void _smartdns_print_error_tip(void)
 
 void smartdns_exit(int status)
 {
-	dns_server_stop();
+	exit_stop = 1;
 	exit_status = status;
+	dns_server_stop();
 }
 
 void smartdns_restart(void)
@@ -2172,7 +2193,8 @@ int smartdns_main(int argc, char *argv[])
 	}
 
 	smartdns_test_notify(1);
-	ret = _smartdns_run();
+	/* dns_server_init may have reset the run flag after an early SIGTERM. */
+	ret = (restart_when_crash && exit_stop) ? 0 : _smartdns_run();
 	if (ret == 0 && exit_status != 0) {
 		ret = exit_status;
 	}
@@ -2185,6 +2207,8 @@ int smartdns_main(int argc, char *argv[])
 		_smartdns_exit();
 		if (restart_when_crash == 0) {
 			execve(argv[0], argv, environ);
+		} else if (ret == 0 && !exit_stop) {
+			return SMARTDNS_RESTART_CODE;
 		}
 	}
 	return ret;

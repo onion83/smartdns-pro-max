@@ -610,7 +610,8 @@ class HTTP2DoHClient
 		return QueryInternal(request, false, 0, response);
 	}
 
-	bool QueryStatus(const std::vector<uint8_t> &request, int *status, std::vector<uint8_t> *response)
+	bool QueryStatus(const std::vector<uint8_t> &request, int *status, std::vector<uint8_t> *response,
+					 const char *method = "POST")
 	{
 		if (ctx_ == nullptr || response == nullptr || status == nullptr) {
 			last_error_ = "query status without connected ctx";
@@ -630,7 +631,7 @@ class HTTP2DoHClient
 											   {"content-length", content_length},
 											   {NULL, NULL}};
 
-		if (http2_stream_set_request(stream, "POST", "/dns-query", NULL, headers) != 0 ||
+		if (http2_stream_set_request(stream, method, "/dns-query", NULL, headers) != 0 ||
 			http2_stream_write_body(stream, request.data(), request.size(), 1) < 0) {
 			last_error_ = "write request failed";
 			http2_stream_close(stream);
@@ -1444,6 +1445,11 @@ log-level debug
 	std::vector<uint8_t> first_response;
 	ASSERT_TRUE(client.Query(first_query, &first_response)) << client.LastError();
 	EXPECT_TRUE(DnsResponseIsReply(first_response));
+
+	int status = 0;
+	std::vector<uint8_t> rejected;
+	ASSERT_TRUE(client.QueryStatus(first_query, &status, &rejected, "PUT")) << client.LastError();
+	EXPECT_EQ(status, 405);
 
 	std::vector<uint8_t> second_response;
 	ASSERT_TRUE(client.Query(second_query, &second_response)) << client.LastError();

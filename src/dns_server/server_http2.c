@@ -91,7 +91,7 @@ static void _dns_server_http2_process_stream(struct dns_server_conn_tls_client *
 
 	const char *method = http2_stream_get_method(stream);
 	if (method == NULL) {
-		/* Consume buffered data and EOF before closing a rejected stream. */
+		/* Drain any buffered body to mark stream as read-handled before closing. */
 		while (http2_stream_read_body(stream, buf, sizeof(buf)) > 0) {
 		}
 		_dns_server_http2_send_response(stream, 400, "text/plain", "Bad Request", 11);

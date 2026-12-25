@@ -47,14 +47,14 @@ docker run -d --name smartdns-pro-max --restart always \
   -p 53:53/udp -p 53:53 -p 6080:6080 \
   -v smartdns-conf:/smartdns/conf -v smartdns-db:/smartdns/db \
   -v smartdns-cache:/smartdns/cache -v smartdns-geosite:/smartdns/geosite \
-  -v smartdns-www:/smartdns/www \
   smartdns-release-amd64
 ```
 
 - 数据卷：`/smartdns/conf`（主配置 + 子配置，首次运行自动灌入示例）、
   `/smartdns/db`（插件数据库）、`/smartdns/cache`（DNS 缓存文件）、
-  `/smartdns/geosite`（geosite 订阅缓存，镜像已预置 `geosite-db.dat` 供冷启动免下载）、
-  `/smartdns/www`（WebUI 静态文件）；插件 `/smartdns/smartdns_ui.so` 由镜像内置
+  `/smartdns/geosite`（geosite 订阅缓存，镜像已预置 `geosite-db.dat` 供冷启动免下载）
+- 镜像内置（不要挂载覆盖）：`/smartdns/www`（WebUI 静态文件）、
+  `/smartdns/smartdns_ui.so`（UI 插件）——随镜像版本一起更新
 - 持久化与升级语义见主 README「快速体验」第 4 条
 
 ## 架构选择（TARGETARCH）

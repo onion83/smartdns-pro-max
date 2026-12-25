@@ -35,13 +35,12 @@ docker run -d \
   -v smartdns-db:/smartdns/db \
   -v smartdns-cache:/smartdns/cache \
   -v smartdns-geosite:/smartdns/geosite \
-  -v smartdns-www:/smartdns/www \
   ghcr.io/onion83/smartdns-pro-max:latest
 ```
 
 1. 设备 DNS 指向运行 Docker 的主机 IP 即可解析；
 2. 浏览器打开 `http://<主机IP>:6080` 进入 WebUI，默认 `admin` / `password`，**登录后立即改密码**；
-3. 镜像内置 geosite 分流示例配置，首次启动自动下载订阅数据到 `smartdns-geosite` 卷；配置存在 `smartdns-conf` 卷中，升级重建不丢失（新示例配置不会覆盖卷中已有配置）；
+3. 镜像内置 geosite 分流示例配置，首次启动自动下载订阅数据到 `smartdns-geosite` 卷；配置存在 `smartdns-conf` 卷中，升级重建不丢失（新示例配置不会覆盖卷中已有配置）；WebUI 静态文件 `/smartdns/www` 与插件 `/smartdns/smartdns_ui.so` 随镜像内置发布，不要挂载覆盖，否则升级后 WebUI 不会更新；
 4. 其他标签：`latest-amd64` / `latest-arm64`（锁定架构）、`<YYMMDD>`（锁定版本）；端口被占用可自由映射，如 `-p 1053:53/udp`。
 
 升级：`docker pull` 后用相同参数重建容器即可。

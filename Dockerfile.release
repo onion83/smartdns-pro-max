@@ -29,7 +29,6 @@
 #     -p 53:53/udp -p 53:53 -p 6080:6080 \
 #     -v smartdns-conf:/smartdns/conf -v smartdns-db:/smartdns/db \
 #     -v smartdns-cache:/smartdns/cache -v smartdns-geosite:/smartdns/geosite \
-#     -v smartdns-www:/smartdns/www \
 #     smartdns-release-amd64
 
 ARG TARGETARCH
@@ -99,17 +98,20 @@ COPY --from=builder /build/examples/conf/ /smartdns/conf/
 # `npm run build` in the smartdns-webui repo, then rsync out/ -> www-out/
 COPY www-out/ /smartdns/www/
 
-# Persistent data directories:
-#   /smartdns/conf    — configuration (main + sub-configs); seeded from the
-#                       baked-in example configs on first run, so WebUI edits
+# Directories:
+#   /smartdns/conf    — persistent configuration (main + sub-configs); seeded from
+#                       the baked-in example configs on first run, so WebUI edits
 #                       survive container recreation (upgrades never overwrite
 #                       an existing volume's config — diff manually if a new
 #                       image ships new examples)
-#   /smartdns/db      — plugin database (data-dir)
+#   /smartdns/db      — persistent plugin database (data-dir)
 #   /smartdns/cache   — persistent DNS cache file (cache-file)
-#   /smartdns/geosite — geosite subscription cache (geosite-updater -data-dir),
-#                       pre-seeded with geosite-db.dat for cold start
-#   /smartdns/www     — WebUI static files (smartdns-ui.www-root, mount to override)
+#   /smartdns/geosite — persistent geosite subscription cache
+#                       (geosite-updater -data-dir), pre-seeded with
+#                       geosite-db.dat for cold start
+#   /smartdns/www     — WebUI static files (smartdns-ui.www-root); release
+#                       artifact baked into the image, NOT a volume. Mounting
+#                       over it would freeze the WebUI and block updates.
 # (chmod of binaries already done in the builder stage to avoid duplicating
 # them into an extra image layer here)
 RUN mkdir -p /smartdns/conf /smartdns/db /smartdns/cache /smartdns/geosite /smartdns/www
@@ -123,7 +125,7 @@ RUN wget -q -T 30 -t 3 -O /smartdns/geosite/geosite-db.dat \
     chmod 644 /smartdns/geosite/geosite-db.dat && \
     ls -lh /smartdns/geosite/geosite-db.dat
 
-VOLUME ["/smartdns/conf", "/smartdns/db", "/smartdns/cache", "/smartdns/geosite", "/smartdns/www"]
+VOLUME ["/smartdns/conf", "/smartdns/db", "/smartdns/cache", "/smartdns/geosite"]
 
 EXPOSE 53/udp 53/tcp 6080/tcp
 

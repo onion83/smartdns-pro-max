@@ -52,15 +52,15 @@ docker run -d --name smartdns-pro-max --restart always \
   -p 53:53/udp -p 53:53 -p 6080:6080 \
   -v smartdns-conf:/smartdns/conf -v smartdns-db:/smartdns/db \
   -v smartdns-cache:/smartdns/cache -v smartdns-geosite:/smartdns/geosite \
-  -v smartdns-www:/smartdns/www \
   smartdns-release-amd64
 ```
 
 - Volumes: `/smartdns/conf` (main + sub-configs, seeded with the sample configs on
   first run), `/smartdns/db` (plugin database), `/smartdns/cache` (DNS cache file),
   `/smartdns/geosite` (geosite subscription cache, pre-seeded with `geosite-db.dat`
-  for cold start without downloading), `/smartdns/www` (WebUI static files); the
-  plugin `/smartdns/smartdns_ui.so` is baked into the image
+  for cold start without downloading)
+- Baked into the image (do not mount over them): `/smartdns/www` (WebUI static
+  files) and `/smartdns/smartdns_ui.so` (UI plugin) — they update with the image
 - Persistence and upgrade semantics: see "Quick Start" item 4 in the main README
 
 ## Architecture Selection (TARGETARCH)

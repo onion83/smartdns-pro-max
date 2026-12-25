@@ -655,7 +655,6 @@ jobs:
             -v smoke-db:/smartdns/db \
             -v smoke-cache:/smartdns/cache \
             -v smoke-geosite:/smartdns/geosite \
-            -v smoke-www:/smartdns/www \
             "${IMAGE}:${DATE}-${{ matrix.arch }}"
           # Verify the /smartdns layout matches examples/conf paths
           docker exec smoke sh -c '

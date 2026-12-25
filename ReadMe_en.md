@@ -34,7 +34,6 @@ docker run -d --name smartdns-pro-max --restart always \
   -v smartdns-db:/smartdns/db \
   -v smartdns-cache:/smartdns/cache \
   -v smartdns-geosite:/smartdns/geosite \
-  -v smartdns-www:/smartdns/www \
   ghcr.io/onion83/smartdns-pro-max:latest
 ```
 
@@ -44,7 +43,9 @@ docker run -d --name smartdns-pro-max --restart always \
    (or customize via the `smartdns-ui.user` / `smartdns-ui.password` config options);
 3. The image ships the geosite routing sample configs (`examples/conf`); subscription
    data is downloaded into the `/smartdns/geosite` volume on first start. The WebUI static
-   files are baked into the image — no separate deployment needed;
+   files (`/smartdns/www`) and plugin (`/smartdns/smartdns_ui.so`) are baked into
+   the image and update with each release — do not mount over them, or the WebUI
+   will be frozen at the first mounted version;
 4. **Config persistence**: `/smartdns/conf` is a volume too — it is seeded with the
    example configs on first run, and everything you edit in the WebUI afterwards
    lives in the `smartdns-conf` volume, surviving image upgrades and container

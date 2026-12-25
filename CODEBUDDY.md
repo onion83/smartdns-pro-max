@@ -59,7 +59,7 @@ rm -rf plugin/smartdns-ui/target
 - release 镜像的 www 来自构建上下文的 `www-out/`（已 gitignore）：在 smartdns-webui 仓库
   `npm run build` 后 `rsync -a out/ /Users/onion/C/smartdns/www-out/` 再构建
 
-**Docker Run:**
+**Docker Run**（仅用于动态开发镜像，发布镜像不要挂载 `/smartdns/www`）：
 ```bash
 docker stop $(docker ps -q --filter ancestor=smartdns-dynamic-arm64) 2>/dev/null
 docker rm -f smartdns-arm64-test 2>/dev/null

@@ -2,6 +2,48 @@
 
 > SmartDNS Pro Max（`feature/geosite` 分支）变更记录。按日期倒序排列。
 
+## 2026-12-27：合并上游 master、规则热更新并发修复与 WebUI 备份维护
+
+本次涉及 `smartdns` 与 `smartdns-webui` 两个仓库，一并记录上游合并及分别基于 `f498542d`、`dea62e4` 的本地修复。
+
+### 上游合并与仓库地址迁移
+
+- **合并上游 master**（`f498542d`）：合入 [smartdns/smartdns](https://github.com/smartdns/smartdns) 至 `731f3c1e` 共 43 个提交。DHCP 插件（`6b446c10`）保持默认关闭（`WITH_DHCP=0`），DHCP 与 OpenWrt 相关改动保留合并结果，本次未另行修改或专项验证。
+- **上游地址迁移**（`9b2f5e07`）：两仓本地 `origin` 分别改为 `smartdns/smartdns`、`smartdns/smartdns-webui`。同步更新中英文 README、设计沿革与前端 README，保留原作者 [@nickpeng](https://github.com/pymumu) 署名及「原 pymumu/smartdns」括注。
+
+### SmartDNS 核心并发、请求生命周期与规则匹配
+
+- **上游连接回收**：`RTM_DELADDR` 事件去重入队，`fd_wakeup` 唤醒后由 client 线程在本批 epoll 事件处理完毕时清零匹配连接的收发缓冲区长度并关闭连接，避免跨线程释放 TLS 对象。ALPN 读取前检查 `ssl`，先初始化锁、队列、epoll 与唤醒描述符再启动线程，补齐 `errout:` 失败清理。
+- **监听与周期任务**：`_dns_server_follow_interfaces()` 遵守 `no-bind`；每 5 秒检查 hosts 时复用其中的租约检查，去掉同一轮重复调用。client / server 均按单调时钟推进 `next_second_time`，避免空闲唤醒打乱秒级任务。
+- **CNAME 与透传**：`cname.c` 在 `ip_map_lock` 下协调 `ip-rules -cname` 子查询启动、完成与超时，超时新增 `cname-timeout` 跟踪事件，回调返回受限 TTL（上限 5 秒）。`rules.c` 透传检查先按名称逐跳追踪 CNAME，再检查 A / AAAA，兼容乱序应答。
+- **回调与缓存**：`context.c` 将 `qr` 生命周期延长至结果回调结束；正、负缓存写入及透传回复剥离上游连接的 EDNS `TCP_KEEPALIVE`，按下游请求重新设置。
+- **规则诊断**：聚合结果与 `rule_trace` 分别在各自锁内取快照，上游应答与跟踪事件在同一次加锁中复制，解锁后补齐 CNAME / TTL；检查规则摘要拼接时的 `snprintf` 返回值。
+- **域名规则热重载**：`_dns_conf_domain_rule_rwlock` 保护 ART 查找与各组根节点切换，旧树在锁外释放，请求对命中的叶子规则持有引用至替换或销毁。沿用 `4da709ae` 的重放机制，按组保存同一集合的不同声明，`-g` 在目标组候选树上重放；共享的 `ipset` / `nftset` 链表写前深拷贝，重放时去重。
+
+### Geosite 更新与统计
+
+- **同步更新**：`geosite.c` 的更新线程在锁内取出 `claimed_gen` / `claimed_force`，只确认本轮处理的请求，启动后由该线程独占 `etag`。同步调用以 `pthread_cond_timedwait()` 等待，超时 60 秒。
+- **变更检测与统计**：本地 mtime 模式采用源文件 `fstat` 的纳秒级时间戳与大小，避免临时副本触发无效重载；URL 候选文件在 `rename` 前统计原始分组与规则数。`geosite_db_info_to_json()` 加锁复制源信息与计数，补齐 `snprintf` 边界及文本列表 `changed_names_len` 截断检查。
+- **运行时并发限制**：`domain_match.c` 通过 CAS 在 `live < 4` 时预留名额，最多同时保留 4 代运行时，各代按自身 `selector_count` 匹配和释放选择器。
+
+### SmartDNS-UI 插件与 HTTP API
+
+- **登录校验与请求体限制**：`GET /api/config/check-domain-rule`、`PUT /api/auth/password` 统一启用路由登录校验。`DELETE /api/cache/domains` 与修改密码的请求体上限分别为 1 MiB、64 KiB，超限返回 413，读取失败返回 400。
+- **参数与回调**：`PUT /api/config/geosite/file` 接受可选布尔参数 `allow_empty`，省略时仍为 `true`，类型错误返回 400。移除请求完成、日志与审计回调中的 `.unwrap()`，插件未就绪或日志级别无效时直接返回。
+
+### WebUI 前端（`smartdns-webui` 仓库）
+
+- **数据库备份**：删除与恢复按备份类型、时间戳及 `_N` 批次后缀分组，区分旧版单文件与 `-log` / `-settings` 双文件备份。确认弹窗列出全部待删文件；缺少日志备份时禁用恢复，恢复命令用 `&&` 串联，复制失败即停止，仅清理对应数据库的 WAL / SHM 文件。
+- **首页与页脚**：`package.json` 的 `homepage` 与页脚官网链接改为 [smartdns.github.io/smartdns](https://smartdns.github.io/smartdns/)，源码与 Issues 指向 [onion83/smartdns-pro-max](https://github.com/onion83/smartdns-pro-max)。
+
+### 构建与验证
+
+- **构建脚本**：`Makefile` 的 `PLUGINS_TARGETS` 增加 `set -e;`，任一插件构建失败即退出；`test/integration/geosite_db.py` 的文本列表共存用例改用 `examples/conf/geosite-list.conf`。
+- **Docker 回归**（`linux/arm64`）：`WITH_UI=1 WITH_GEOSITE_DB=1 GEOSITE_LINK=dynamic` 构建核心与 `smartdns_ui.so` 通过，修改文件无新增 C 警告。定向 GoogleTest 40/40 通过，隔离网络命名空间下单独运行 `Server.upstream_tcp_after_local_address_change` 通过，`test/integration/geosite_db.py` 73/73 通过。
+- **前端与审查**：WebUI `lint`、`tsrs --noEmit`、Vitest（9/9 个测试文件、36/36 个用例）与 `next build` 通过。Agy（Gemini Neon High）独立复核本轮修复，0 项 Must-fix、0 项 Should-fix，另有 3 项可选建议。
+- **发布包**：`/tmp/smartdns-ui-linux-amd64-musl-20261227.tar.gz`（15.0 MiB），SHA-256 `0ef97effc14f1987837921b1acea46852bf1cb90189e7ae55bb57eae3b6fed80`。主程序与插件的 `DT_NEEDED` 均仅含 `libgcc_s.so.1`、`libc.musl-x86_64.so.1`，主程序 `GNU_STACK` 为 `0x100000`，预置 `geosite-db.dat`（12.1 MiB）。
+- **留待后续**：重编码时保留未知 EDNS 选项（M2）、按更新代次隔离同步调用的返回结果（M5）、防止旧请求在文本规则重载后回填缓存（M6）。基线中已有 3 个 `IPRule.IpRuleCnameRefresh*` 用例失败，原因仍待排查，未计入上述定向通过数。
+
 ## 2026-12-26：libgeosite 性能优化与前端工具链升级
 
 ### libgeosite 性能优化（[geosite-inspector](https://github.com/onion83/geosite-inspector) `c6a6913`）

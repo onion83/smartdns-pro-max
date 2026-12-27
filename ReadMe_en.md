@@ -2,7 +2,7 @@
 
 **English** | [中文](ReadMe.md)
 
-**An enhanced fork of [pymumu/smartdns](https://github.com/pymumu/smartdns)** — building on the upstream's fast DNS-based traffic splitting, it completes the full geosite domain-list management loop, adds a brand-new rule-chain diagnostic tool, and brings a draggable WebUI dashboard plus database maintenance.
+**An enhanced fork of [smartdns/smartdns](https://github.com/smartdns/smartdns) (formerly pymumu/smartdns)** — building on the upstream's fast DNS-based traffic splitting, it completes the full geosite domain-list management loop, adds a brand-new rule-chain diagnostic tool, and brings a draggable WebUI dashboard plus database maintenance.
 
 <p align="center"><img src="doc/smartdns-pro-max-logo-transparent.png" alt="SmartDNS Pro Max" width="480"></p>
 
@@ -133,7 +133,7 @@ The WebUI listens on `http://<host-ip>:6080`, default `admin` / `password`.
 
 ## Upgrading & Installation Options
 
-This fork is compatible with upstream [pymumu/smartdns](https://github.com/pymumu/smartdns) configs and directory layout.
+This fork is compatible with upstream [smartdns/smartdns](https://github.com/smartdns/smartdns) configs and directory layout.
 
 ### Upgrading from Upstream (Overwrite the Binary)
 
@@ -157,7 +157,7 @@ Native `deb` / `apk` packages are not out yet — their CI/CD pipeline is still 
 
 ## Upstream Core Features
 
-The following capabilities are inherited from upstream [pymumu/smartdns](https://github.com/pymumu/smartdns):
+The following capabilities are inherited from upstream [smartdns/smartdns](https://github.com/smartdns/smartdns):
 
 - **Multiple virtual DNS servers**: independent ports, rules, and clients
 - **Concurrent multi-upstream queries**: no single point of failure
@@ -215,11 +215,11 @@ SmartDNS also provides packaging scripts (`package/build-pkg.sh`) for LuCI, Debi
 
 ## Upstream Documentation
 
-For full configuration documentation, see the upstream site: [https://pymumu.github.io/smartdns](https://pymumu.github.io/smartdns)
+For full configuration documentation, see the upstream site: [https://smartdns.github.io/smartdns](https://smartdns.github.io/smartdns)
 
 ## Acknowledgements and Donations
 
-This project is based on upstream [pymumu/smartdns](https://github.com/pymumu/smartdns). Thanks to the original author [@nickpeng](https://github.com/pymumu) and all upstream contributors.
+This project is based on upstream [smartdns/smartdns](https://github.com/smartdns/smartdns) (formerly pymumu/smartdns). Thanks to the original author [@nickpeng](https://github.com/pymumu) and all upstream contributors.
 
 ## License
 

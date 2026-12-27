@@ -11,7 +11,7 @@
 
 ### 1.1 背景
 
-上游 [pymumu/smartdns](https://github.com/pymumu/smartdns) 是一个高速本地 DNS 服务器，
+上游 [smartdns/smartdns](https://github.com/smartdns/smartdns)（原 pymumu/smartdns）是一个高速本地 DNS 服务器，
 核心优势在于多上游并发解析与 IP 测速。但在「域名分流」这一真实使用场景中存在明显缺口：
 
 - 缺少基于 **geosite 域名列表** 的分组分流机制（类似 v2ray/clash 生态的 geosite.dat 能力）；

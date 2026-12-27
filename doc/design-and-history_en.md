@@ -12,7 +12,7 @@
 
 ### 1.1 Background
 
-Upstream [pymumu/smartdns](https://github.com/pymumu/smartdns) is a fast local DNS
+Upstream [smartdns/smartdns](https://github.com/smartdns/smartdns) (formerly pymumu/smartdns) is a fast local DNS
 server whose core strength is concurrent multi-upstream resolution with IP speed
 testing. However, it has clear gaps in the real-world "domain-based traffic splitting"
 scenario:

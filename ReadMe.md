@@ -2,7 +2,7 @@
 
 **[EN](ReadMe_en.md)**
 
-**基于 [pymumu/smartdns](https://github.com/pymumu/smartdns) 的增强分支** — 在上游高速 DNS 分流解析之上，补齐 geosite 域名分流的完整管理闭环、全新的规则链诊断工具，以及可拖拽的 WebUI 仪表盘与数据库维护。
+**基于 [smartdns/smartdns](https://github.com/smartdns/smartdns)（原 pymumu/smartdns）的增强分支** — 在上游高速 DNS 分流解析之上，补齐 geosite 域名分流的完整管理闭环、全新的规则链诊断工具，以及可拖拽的 WebUI 仪表盘与数据库维护。
 
 <p align="center"><img src="doc/smartdns-pro-max-logo-transparent.png" alt="SmartDNS Pro Max" width="480"></p>
 
@@ -103,7 +103,7 @@ sudo tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz -C /
 
 ## 上游核心特性
 
-继承自 [pymumu/smartdns](https://github.com/pymumu/smartdns)：多虚拟 DNS 服务器、多上游并发查询、返回最快 IP、多协议（UDP / TCP / DoT / DoH / DoQ / DoH3、socks5 / HTTP 代理）、20 万条域名后缀匹配 < 1ms、ipset / nftset 分流、按 MAC / IP 客户端控制、IPv4 / IPv6 双栈与 DNS64、多平台（树莓派、OpenWrt、华硕路由器、WSL）。完整配置文档见上游官网：https://pymumu.github.io/smartdns
+继承自 [smartdns/smartdns](https://github.com/smartdns/smartdns)：多虚拟 DNS 服务器、多上游并发查询、返回最快 IP、多协议（UDP / TCP / DoT / DoH / DoQ / DoH3、socks5 / HTTP 代理）、20 万条域名后缀匹配 < 1ms、ipset / nftset 分流、按 MAC / IP 客户端控制、IPv4 / IPv6 双栈与 DNS64、多平台（树莓派、OpenWrt、华硕路由器、WSL）。完整配置文档见上游官网：https://smartdns.github.io/smartdns
 
 <p align="center"><img src="doc/architecture.png" alt="Architecture" width="600"></p>
 
@@ -127,4 +127,4 @@ sudo tar -xzf smartdns-ui-linux-amd64-glibc-YYYYMMDD.tar.gz -C /
 
 ## 致谢与开源声明
 
-本项目基于上游 [pymumu/smartdns](https://github.com/pymumu/smartdns) 开发，感谢原作者 [@nickpeng](https://github.com/pymumu) 及所有上游贡献者。SmartDNS 基于 GPL V3 协议开源，本分支亦遵循同一准则。
+本项目基于上游 [smartdns/smartdns](https://github.com/smartdns/smartdns)（原 pymumu/smartdns）开发，感谢原作者 [@nickpeng](https://github.com/pymumu) 及所有上游贡献者。SmartDNS 基于 GPL V3 协议开源，本分支亦遵循同一准则。

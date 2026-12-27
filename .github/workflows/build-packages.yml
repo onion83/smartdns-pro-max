@@ -92,7 +92,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: onion83/smartdns-webui
-          ref: feature/geosite
+          ref: main
           path: smartdns-webui
 
       - name: Use Node.js 22
@@ -541,7 +541,7 @@ jobs:
           git log ${RANGE} --no-merges --pretty=format:'%s%x09%h' | \
             awk -F '\t' '!seen[$1]++ { printf "- %s (%s)\n", $1, $2 }' >> release-notes.md
           echo >> release-notes.md
-          echo "👀 [Full ChangeLog](https://github.com/onion83/smartdns-pro-max/blob/feature/geosite/doc/ChangeLog.md)" >> release-notes.md
+          echo "👀 [Full ChangeLog](https://github.com/onion83/smartdns-pro-max/blob/${GITHUB_SHA}/doc/ChangeLog.md)" >> release-notes.md
           gh release view "${TAG}" >/dev/null 2>&1 || \
             gh release create "${TAG}" --target "${GITHUB_SHA}" \
               --title "${TAG}" \

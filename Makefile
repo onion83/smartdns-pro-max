@@ -68,9 +68,14 @@ ifeq ($(GEOSITE_LINK),dynamic)
 	install -m755 $(LOCAL_GEOSITE_INSTALL)/lib/libgeosite.so src/libgeosite.so
 endif
 
+WITH_DHCP ?= 0
 
 ifeq ($(WITH_UI), 1)
 PLUGINS += plugin/smartdns-ui
+endif
+
+ifeq ($(WITH_DHCP), 1)
+PLUGINS += plugin/dhcp_server
 endif
 
 define PLUGINS_TARGETS
@@ -95,6 +100,7 @@ help:
 	@echo "  WITH_GEOSITE_DB=auto|1|0: Build optional libgeosite (PCRE2 >=10.42)"
 	@echo "  GEOSITE_LINK=static|dynamic: Fetch pinned libgeosite, then link statically (default) or load libgeosite.so"
 	@echo "  WITH_UI=1: Build with smartdns-ui plugin" 
+	@echo "  WITH_DHCP=1: Build with DHCP server plugin"
 	@echo "  WITH_ZLIB=auto|1|0: Auto-detect, force enable, or disable zlib support"
 	@echo "  OPTIMIZE_SIZE=1: Optimize size of the smartdns-ui plugin (only for smartdns-ui)"
 	@echo "  DESTDIR: Specify the installation directory prefix"

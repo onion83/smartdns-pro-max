@@ -17,6 +17,7 @@
  */
 
 #include "request.h"
+#include "../dns_conf/domain_rule.h"
 #include "../dns_conf/host_file.h"
 #include "address.h"
 #include "connection.h"
@@ -191,6 +192,7 @@ static void _dns_server_delete_request(struct dns_request *request)
 		request->trace = NULL;
 	}
 
+	_dns_server_domain_rule_release(&request->domain_rule);
 	dns_match_release(request->match_runtime);
 	memset(request, 0, sizeof(*request));
 	free(request);
@@ -1269,20 +1271,26 @@ int _dns_server_setup_request_conf_pre(struct dns_request *request)
 		request->match_runtime_pinned = 1;
 	}
 	memset(&domain_rule, 0, sizeof(domain_rule));
-	_dns_server_get_domain_rule_by_domain_ext(rule_group, request->match_runtime, &domain_rule, DOMAIN_RULE_GROUP,
-											  request->domain, 1);
-	if (domain_rule.match_error)
+	dns_conf_domain_rule_rdlock();
+	_dns_server_get_domain_rule_by_domain_ext_locked(rule_group, request->match_runtime, &domain_rule,
+													 DOMAIN_RULE_GROUP, request->domain, 1);
+	if (domain_rule.match_error) {
+		dns_conf_domain_rule_rdunlock();
 		return -1;
+	}
 	if (domain_rule.rules[DOMAIN_RULE_GROUP] == NULL) {
+		dns_conf_domain_rule_rdunlock();
 		return 0;
 	}
 
 	struct dns_group_rule *group_rule = _dns_server_get_dns_rule_ext(&domain_rule, DOMAIN_RULE_GROUP);
 	if (group_rule == NULL) {
+		dns_conf_domain_rule_rdunlock();
 		return 0;
 	}
 
 	rule_group = dns_server_get_rule_group(group_rule->group_name);
+	dns_conf_domain_rule_rdunlock();
 	if (rule_group == NULL) {
 		return 0;
 	}

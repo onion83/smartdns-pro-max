@@ -47,6 +47,8 @@ int _dns_client_server_add(const char *server_ip, const char *server_host, int p
 
 void _dns_client_retire_servers(void);
 
+void _dns_client_process_local_addr_events(void);
+
 void _dns_client_check_servers(void);
 #ifdef __cplusplus
 }

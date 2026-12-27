@@ -522,6 +522,7 @@ static int _dns_setup_dns_raw_packet(struct dns_server_post_context *context)
 static int _dns_result_callback(struct dns_server_post_context *context)
 {
 	struct dns_result result;
+	struct dns_server_query_result qr;
 	char ip[DNS_MAX_CNAME_LEN];
 	unsigned int ping_time = -1;
 	struct dns_request *request = context->request;
@@ -553,6 +554,9 @@ static int _dns_result_callback(struct dns_server_post_context *context)
 	result.ip_num = 0;
 
 	if (request->has_ip != 0 && context->do_force_soa == 0) {
+		if (request->ip_rule_cname_timed_out && request->ip_ttl > 0) {
+			result.ttl = (unsigned int)request->ip_ttl;
+		}
 		for (int i = 0; i < context->ip_num && i < MAX_IP_NUM; i++) {
 			result.ip_addr[i] = context->ip_addr[i];
 			result.ip_num++;
@@ -572,7 +576,6 @@ static int _dns_result_callback(struct dns_server_post_context *context)
 		/* Non-IP record types (TXT/MX/SRV/NS/SOA/HTTPS/...): the smartdns
 		 * decoder stores their rdata as opaque wire data, so parse the raw
 		 * answer packet to produce a readable representation. */
-		struct dns_server_query_result qr;
 		memset(&qr, 0, sizeof(qr));
 		if (context->inpacket != NULL && context->inpacket_len > 0) {
 			dns_conf_parse_wire_answers(context->inpacket, context->inpacket_len, request->qtype, &qr);
@@ -931,6 +934,7 @@ static int _dns_server_reply_with_tcp_keepalive(struct dns_server_post_context *
 	if (dns_decode(packet, sizeof(packet_buff), context->inpacket, context->inpacket_len) == 0) {
 		/* decoding leaves no room for more records */
 		packet->size = sizeof(packet_buff);
+		dns_del_OPT_TCP_KEEPALIVE(packet);
 		if (dns_add_OPT_TCP_KEEPALIVE(packet, request->tcp_keepalive_timeout) == 0) {
 			int len = dns_encode(wire, sizeof(wire), packet);
 			if (len > 0) {
@@ -939,6 +943,66 @@ static int _dns_server_reply_with_tcp_keepalive(struct dns_server_post_context *
 		}
 	}
 
+	return _dns_reply_inpacket(request, context->inpacket, context->inpacket_len);
+}
+
+static int _dns_packet_has_opt_tcp_keepalive(struct dns_packet *packet)
+{
+	int opt_count = 0;
+	struct dns_rrs *opt_rrs = NULL;
+
+	if (packet == NULL || packet->optcount == 0) {
+		return 0;
+	}
+
+	opt_rrs = dns_get_rrs_start(packet, DNS_RRS_OPT, &opt_count);
+	for (int i = 0; i < opt_count && opt_rrs; i++, opt_rrs = dns_get_rrs_next(packet, opt_rrs)) {
+		if (opt_rrs->type == (dns_type_t)DNS_OPT_T_TCP_KEEPALIVE) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* Rebuild wire packet without connection-scoped EDNS TCP keepalive option.
+ * Keep the 16 KiB stack buffers inside this cold helper so hot paths stay light. */
+static int _dns_packet_strip_opt_tcp_keepalive(unsigned char *inpacket, int inpacket_len,
+											   unsigned char *out_wire, int out_wire_size)
+{
+	unsigned char clean_packet_buff[DNS_PACKSIZE];
+	struct dns_packet *clean_packet = (struct dns_packet *)clean_packet_buff;
+
+	if (dns_decode(clean_packet, sizeof(clean_packet_buff), inpacket, inpacket_len) != 0) {
+		return -1;
+	}
+	if (dns_del_OPT_TCP_KEEPALIVE(clean_packet) <= 0) {
+		return 0;
+	}
+	return dns_encode(out_wire, out_wire_size, clean_packet);
+}
+
+static int _dns_server_reply_without_tcp_keepalive(struct dns_server_post_context *context)
+{
+	unsigned char clean_wire[DNS_PACKSIZE];
+	int clean_len = _dns_packet_strip_opt_tcp_keepalive(context->inpacket, context->inpacket_len,
+														clean_wire, sizeof(clean_wire));
+	if (clean_len > 0) {
+		return _dns_reply_inpacket(context->request, clean_wire, clean_len);
+	}
+	return _dns_reply_inpacket(context->request, context->inpacket, context->inpacket_len);
+}
+
+static int _dns_server_reply_packet(struct dns_server_post_context *context)
+{
+	struct dns_request *request = context->request;
+
+	if (request->has_tcp_keepalive) {
+		return _dns_server_reply_with_tcp_keepalive(context);
+	}
+	if (_dns_packet_has_opt_tcp_keepalive(context->packet)) {
+		return _dns_server_reply_without_tcp_keepalive(context);
+	}
 	return _dns_reply_inpacket(request, context->inpacket, context->inpacket_len);
 }
 
@@ -1008,8 +1072,7 @@ int _dns_request_post(struct dns_server_post_context *context)
 		 request->dns_group_name[0] != '\0' ? request->dns_group_name : DNS_SERVER_GROUP_DEFAULT,
 		 get_tick_count() - request->send_tick);
 
-	ret = request->has_tcp_keepalive ? _dns_server_reply_with_tcp_keepalive(context)
-									 : _dns_reply_inpacket(request, context->inpacket, context->inpacket_len);
+	ret = _dns_server_reply_packet(context);
 	if (ret != 0) {
 		tlog(TLOG_DEBUG, "reply raw packet to client failed.");
 		return -1;
@@ -1150,17 +1213,10 @@ int _dns_server_get_answer(struct dns_server_post_context *context)
 	return 0;
 }
 
-int _dns_cache_reply_packet(struct dns_server_post_context *context)
+static int _dns_cache_reply_wire(struct dns_server_post_context *context)
 {
 	struct dns_request *request = context->request;
 	int speed = -1;
-	if (context->do_cache == 0 || request->no_cache == 1 || request->has_ecs) {
-		return 0;
-	}
-
-	if (atomic_read(&server.run) == 0) {
-		return 0;
-	}
 
 	if (context->packet->head.rcode == DNS_RC_SERVFAIL || context->packet->head.rcode == DNS_RC_NXDOMAIN ||
 		context->packet->head.rcode == DNS_RC_NOTIMP) {
@@ -1204,6 +1260,42 @@ int _dns_cache_reply_packet(struct dns_server_post_context *context)
 	return 0;
 }
 
+static int _dns_cache_reply_without_tcp_keepalive(struct dns_server_post_context *context)
+{
+	unsigned char clean_wire[DNS_PACKSIZE];
+	int clean_len = _dns_packet_strip_opt_tcp_keepalive(context->inpacket, context->inpacket_len,
+														clean_wire, sizeof(clean_wire));
+	if (clean_len <= 0) {
+		return 0;
+	}
+	unsigned char *orig_inpacket = context->inpacket;
+	int orig_inpacket_len = context->inpacket_len;
+	context->inpacket = clean_wire;
+	context->inpacket_len = clean_len;
+	int ret = _dns_cache_reply_wire(context);
+	context->inpacket = orig_inpacket;
+	context->inpacket_len = orig_inpacket_len;
+	return ret;
+}
+
+int _dns_cache_reply_packet(struct dns_server_post_context *context)
+{
+	struct dns_request *request = context->request;
+	if (context->do_cache == 0 || request->no_cache == 1 || request->has_ecs) {
+		return 0;
+	}
+
+	if (atomic_read(&server.run) == 0) {
+		return 0;
+	}
+
+	/* Strip connection-scoped options before both positive and negative cache writes. */
+	if (context->inpacket != NULL && context->inpacket_len > 0 && _dns_packet_has_opt_tcp_keepalive(context->packet)) {
+		return _dns_cache_reply_without_tcp_keepalive(context);
+	}
+	return _dns_cache_reply_wire(context);
+}
+
 int _dns_server_reply_passthrough(struct dns_server_post_context *context)
 {
 	struct dns_request *request = context->request;
@@ -1237,7 +1329,7 @@ int _dns_server_reply_passthrough(struct dns_server_post_context *context)
 			return -1;
 		}
 
-		_dns_reply_inpacket(request, context->inpacket, context->inpacket_len);
+		_dns_server_reply_packet(context);
 
 		tlog(TLOG_INFO, "result: %s, client: %s, qtype: %d, id: %d, group: %s, time: %lums", request->domain,
 			 get_host_by_addr(clientip, sizeof(clientip), (struct sockaddr *)&request->addr), request->qtype,

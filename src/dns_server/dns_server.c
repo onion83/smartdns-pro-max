@@ -732,12 +732,16 @@ static int _dns_server_trace_result_callback(const struct dns_result *result, vo
 {
 	struct _dns_trace_query_ctx *ctx = user_ptr;
 	char ip_str[INET6_ADDRSTRLEN];
+	char ips[DNS_MAX_QUERY_RESULT_IPS_STR];
+	char rdata[DNS_MAX_QUERY_RESULT_IPS_STR];
 	int pos = 0;
 	int i = 0;
 
-	ctx->ips[0] = '\0';
+	ips[0] = '\0';
+	rdata[0] = '\0';
 	for (i = 0; i < result->ip_num && i < MAX_IP_NUM; i++) {
 		const char *text = NULL;
+		int n = 0;
 
 		if (result->addr_type == DNS_T_AAAA) {
 			text = inet_ntop(AF_INET6, result->ip_addr[i], ip_str, sizeof(ip_str));
@@ -747,34 +751,41 @@ static int _dns_server_trace_result_callback(const struct dns_result *result, vo
 		if (text == NULL) {
 			continue;
 		}
-		pos += snprintf(ctx->ips + pos, sizeof(ctx->ips) - (size_t)pos, "%s%s", pos ? "," : "", text);
-		if (pos >= (int)sizeof(ctx->ips) - 1) {
+		n = snprintf(ips + pos, sizeof(ips) - (size_t)pos, "%s%s", pos ? "," : "", text);
+		if (n < 0) {
 			break;
 		}
+		if (n >= (int)sizeof(ips) - pos) {
+			pos = (int)sizeof(ips) - 1;
+			break;
+		}
+		pos += n;
 	}
-	if (ctx->ips[0] == '\0' && result->ip != NULL) {
-		safe_strncpy(ctx->ips, result->ip, sizeof(ctx->ips));
+	if (ips[0] == '\0' && result->ip != NULL) {
+		safe_strncpy(ips, result->ip, sizeof(ips));
 	}
 	if (result->rdata != NULL) {
-		safe_strncpy(ctx->rdata, result->rdata, sizeof(ctx->rdata));
+		safe_strncpy(rdata, result->rdata, sizeof(rdata));
 	}
-	ctx->ttl = result->ttl;
-	ctx->soa_ttl = result->soa_ttl;
-	ctx->soa_minimum = result->soa_minimum;
 
-	if (ctx->rdata[0] != '\0') {
+	if (rdata[0] != '\0') {
 		rule_trace_add_event(ctx->trace, "done", "answer", "", result->domain, 1, "rcode=%d rdata=%s",
-							 result->rtcode, ctx->rdata);
+							 result->rtcode, rdata);
 	} else if (result->ping_time == (unsigned int)-1) {
 		rule_trace_add_event(ctx->trace, "done", "answer", "", result->domain, 1, "rcode=%d ips=%s has_soa=%d",
-							 result->rtcode, ctx->ips, result->has_soa);
+							 result->rtcode, ips, result->has_soa);
 	} else {
 		rule_trace_add_event(ctx->trace, "done", "answer", "", result->domain, 1,
-							 "rcode=%d ips=%s has_soa=%d ping=%.1fms", result->rtcode, ctx->ips, result->has_soa,
+							 "rcode=%d ips=%s has_soa=%d ping=%.1fms", result->rtcode, ips, result->has_soa,
 							 result->ping_time / 10.0);
 	}
 
 	pthread_mutex_lock(&ctx->lock);
+	safe_strncpy(ctx->ips, ips, sizeof(ctx->ips));
+	safe_strncpy(ctx->rdata, rdata, sizeof(ctx->rdata));
+	ctx->ttl = result->ttl;
+	ctx->soa_ttl = result->soa_ttl;
+	ctx->soa_minimum = result->soa_minimum;
 	ctx->rtcode = result->rtcode;
 	ctx->has_soa = result->has_soa;
 	ctx->ping_time = result->ping_time;
@@ -863,15 +874,26 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 		deadline.tv_nsec -= 1000000000L;
 	}
 
+	int done = 0;
+
 	pthread_mutex_lock(&ctx->lock);
 	while (ctx->done == 0) {
 		if (pthread_cond_timedwait(&ctx->cond, &ctx->lock, &deadline) == ETIMEDOUT) {
 			break;
 		}
 	}
+	done = ctx->done;
+	chain->final_rcode = ctx->rtcode;
+	safe_strncpy(chain->final_ips, ctx->ips, sizeof(chain->final_ips));
+	safe_strncpy(chain->final_data, ctx->rdata, sizeof(chain->final_data));
+	chain->final_ttl = ctx->ttl;
+	chain->soa_ttl = ctx->soa_ttl;
+	chain->soa_minimum = ctx->soa_minimum;
+	safe_strncpy(chain->final_from, "trace", sizeof(chain->final_from));
+	chain->final_ping_ms = (ctx->ping_time == (unsigned int)-1) ? 0 : ctx->ping_time / 10;
 	pthread_mutex_unlock(&ctx->lock);
 
-	if (ctx->done == 0) {
+	if (done == 0) {
 		rule_trace_add_event(trace, "done", "timeout", "", domain, 1, "no answer within %d ms",
 							 DNS_TRACE_QUERY_TIMEOUT_MS);
 	} else {
@@ -881,15 +903,6 @@ int dns_server_trace_domain(const char *domain, int qtype, struct domain_rule_re
 		 * replied instead of who replied first. */
 		usleep(DNS_TRACE_QUERY_GRACE_MS * 1000);
 	}
-
-	chain->final_rcode = ctx->rtcode;
-	safe_strncpy(chain->final_ips, ctx->ips, sizeof(chain->final_ips));
-	safe_strncpy(chain->final_data, ctx->rdata, sizeof(chain->final_data));
-	chain->final_ttl = ctx->ttl;
-	chain->soa_ttl = ctx->soa_ttl;
-	chain->soa_minimum = ctx->soa_minimum;
-	safe_strncpy(chain->final_from, "trace", sizeof(chain->final_from));
-	chain->final_ping_ms = (ctx->ping_time == (unsigned int)-1) ? 0 : ctx->ping_time / 10;
 
 	_dns_trace_query_ctx_put(ctx);
 
@@ -901,12 +914,20 @@ copy_out:
 		int old_to_new[RULE_TRACE_MAX_EVENTS];
 		int pass = 0;
 		int event_num = 0;
+		int server_result_num = 0;
 
 		chain->trace_id = trace->id;
 		chain->trace_event_num = 0;
-		/* Per-server replies collected during the traced query: the UI table
-		 * shows the same per-server breakdown as the synchronous check path. */
-		for (i = 0; i < trace->server_result_count && i < DNS_MAX_CHECK_SERVERS; i++) {
+
+		/* Snapshot both per-server replies and trace events under a single
+		 * trace->lock acquisition so late upstream callbacks cannot race
+		 * with export, then perform post-processing outside the lock. */
+		pthread_mutex_lock(&trace->lock);
+		server_result_num = trace->server_result_count;
+		if (server_result_num > DNS_MAX_CHECK_SERVERS) {
+			server_result_num = DNS_MAX_CHECK_SERVERS;
+		}
+		for (i = 0; i < server_result_num; i++) {
 			const struct rule_trace_server_result *sr = &trace->server_results[i];
 			struct dns_server_query_result *qr = &chain->query_results[chain->query_result_num];
 
@@ -921,33 +942,12 @@ copy_out:
 			safe_strncpy(qr->rdata, sr->rdata, sizeof(qr->rdata));
 			chain->query_result_num++;
 		}
-		/* Same semantics as the synchronous check path: with no IPs and no
-		 * rdata, surface the CNAME target of the first answering server. */
-		if (chain->final_ips[0] == '\0' && chain->final_data[0] == '\0') {
-			for (i = 0; i < chain->query_result_num; i++) {
-				if (chain->query_results[i].cname[0] != '\0') {
-					safe_strncpy(chain->final_cname, chain->query_results[i].cname, sizeof(chain->final_cname));
-					break;
-				}
-			}
-		}
-		/* The aggregated result callback carries no TTL for IP-type answers,
-		 * so fall back to the wire TTL of the first answering server, same
-		 * source the synchronous check path uses. */
-		if (chain->final_ttl == 0 && chain->final_data[0] == '\0') {
-			for (i = 0; i < chain->query_result_num; i++) {
-				if (chain->query_results[i].ttl > 0) {
-					chain->final_ttl = chain->query_results[i].ttl;
-					break;
-				}
-			}
-		}
+
 		/* Record the DAG order explicitly. Main/answer events keep their
 		 * firing order; post actions (ttl/ipset/nftset) are recorded while
 		 * the reply is built and therefore move after the answer, so the
 		 * graph reads answer -> side effect instead of side effect -> answer.
 		 * Parents are then remapped to the new indices. */
-		pthread_mutex_lock(&trace->lock);
 		event_num = trace->event_count;
 		if (event_num > RULE_TRACE_MAX_EVENTS) {
 			event_num = RULE_TRACE_MAX_EVENTS;
@@ -971,6 +971,28 @@ copy_out:
 			}
 		}
 		pthread_mutex_unlock(&trace->lock);
+
+		/* Same semantics as the synchronous check path: with no IPs and no
+		 * rdata, surface the CNAME target of the first answering server. */
+		if (chain->final_ips[0] == '\0' && chain->final_data[0] == '\0') {
+			for (i = 0; i < chain->query_result_num; i++) {
+				if (chain->query_results[i].cname[0] != '\0') {
+					safe_strncpy(chain->final_cname, chain->query_results[i].cname, sizeof(chain->final_cname));
+					break;
+				}
+			}
+		}
+		/* The aggregated result callback carries no TTL for IP-type answers,
+		 * so fall back to the wire TTL of the first answering server, same
+		 * source the synchronous check path uses. */
+		if (chain->final_ttl == 0 && chain->final_data[0] == '\0') {
+			for (i = 0; i < chain->query_result_num; i++) {
+				if (chain->query_results[i].ttl > 0) {
+					chain->final_ttl = chain->query_results[i].ttl;
+					break;
+				}
+			}
+		}
 
 		for (i = 0; i < chain->trace_event_num; i++) {
 			int parent = chain->trace_events[i].parent;
@@ -1153,6 +1175,10 @@ static void _dns_server_follow_interfaces(void)
 {
 	int i = 0;
 
+	if (_dns_server_no_bind) {
+		return;
+	}
+
 	for (i = 0; i < dns_conf.bind_ip_num; i++) {
 		struct dns_bind_ip *bind_ip = &dns_conf.bind_ip[i];
 		const char *ifname = strchr(bind_ip->ip, '@');
@@ -1224,15 +1250,13 @@ static void _dns_server_period_run_second(void)
 		dns_server_check_ipv6_ready();
 	}
 
-	/* hosts and geosite checks every 5 seconds, lease files every second */
-	if (sec % 5 == 0) {
-		if (dns_server_check_update_hosts() == 0) {
-			tlog(TLOG_INFO, "Update host file data");
-		}
-		geosite_check_and_download();
-	}
-	if (dns_server_check_update_leases() == 0) {
+	/* hosts and geosite checks every 5 seconds, lease files every second (hosts check includes leases) */
+	int updated = sec % 5 == 0 ? dns_server_check_update_hosts() : dns_server_check_update_leases();
+	if (updated == 0) {
 		tlog(TLOG_INFO, "Update host file data");
+	}
+	if (sec % 5 == 0) {
+		geosite_check_and_download();
 	}
 
 	_dns_server_save_cache_to_file();
@@ -1240,14 +1264,14 @@ static void _dns_server_period_run_second(void)
 	dns_stats_period_run_second();
 }
 
-static void _dns_server_period_run(unsigned int msec)
+static void _dns_server_period_run(int run_second)
 {
 	struct dns_request *request = NULL;
 	struct dns_request *tmp = NULL;
 	LIST_HEAD(check_list);
 	LIST_HEAD(cname_list);
 
-	if ((msec % 10) == 0) {
+	if (run_second) {
 		_dns_server_period_run_second();
 	}
 
@@ -1304,11 +1328,13 @@ int dns_server_run(void)
 	int sleep = 100;
 	int sleep_time = 0;
 	unsigned long expect_time = 0;
+	unsigned long next_second_time = 0;
 	unsigned long start_time = 0;
 
 	now = get_tick_count();
 	start_time = now;
 	expect_time = now + sleep;
+	next_second_time = now + 1000;
 
 	while (atomic_read(&server.run)) {
 		now = get_tick_count();
@@ -1316,13 +1342,23 @@ int dns_server_run(void)
 		if (now >= expect_time) {
 			unsigned long elapsed_from_start = now - start_time;
 			unsigned int current_period = (elapsed_from_start + sleep / 2) / sleep;
+			int run_second = 0;
 
 			if (current_period > msec) {
 				msec = current_period;
 			}
+
+			if (now >= next_second_time) {
+				run_second = 1;
+				next_second_time += 1000;
+				if (now >= next_second_time) {
+					next_second_time = now + 1000;
+				}
+			}
+
 			expect_time = start_time + (msec + 1) * sleep;
 
-			_dns_server_period_run(msec);
+			_dns_server_period_run(run_second);
 			msec++;
 
 			/* When server is idle, the sleep time is 1000ms, to reduce CPU usage */
@@ -1334,6 +1370,9 @@ int dns_server_run(void)
 				}
 			}
 			pthread_mutex_unlock(&server.request_list_lock);
+			if (expect_time > next_second_time) {
+				expect_time = next_second_time;
+			}
 		}
 
 		sleep_time = (int)(expect_time - now);
@@ -1361,8 +1400,12 @@ int dns_server_run(void)
 
 				/* A request may have been added while the idle sleep skipped ticks: return to the
 				 * 100ms ticks so its follow-up speed checks are not postponed to the next second. */
-				msec = (get_tick_count() - start_time) / sleep;
+				now = get_tick_count();
+				msec = (now - start_time) / sleep;
 				expect_time = start_time + (msec + 1) * sleep;
+				if (expect_time > next_second_time) {
+					expect_time = next_second_time;
+				}
 				continue;
 			}
 

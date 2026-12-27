@@ -84,7 +84,7 @@ impl API {
         api.register(Method::POST, "/api/auth/login",  false, APIRoute!(API::api_auth_login));
         api.register(Method::POST, "/api/auth/logout",  false, APIRoute!(API::api_auth_logout));
         api.register(Method::GET, "/api/auth/check",  true, APIRoute!(API::api_auth_check));
-        api.register(Method::PUT, "/api/auth/password",  false, APIRoute!(API::api_auth_change_password));
+        api.register(Method::PUT, "/api/auth/password",  true, APIRoute!(API::api_auth_change_password));
         api.register(Method::POST, "/api/auth/refresh",  true, APIRoute!(API::api_auth_refresh));
         api.register(Method::GET, "/api/domain",  true, APIRoute!(API::api_domain_get_list));
         api.register(Method::DELETE, "/api/domain",  true, APIRoute!(API::api_domain_delete_list));
@@ -130,7 +130,7 @@ impl API {
         api.register(Method::GET, "/api/config/geosite/file", true, APIRoute!(API::api_config_geosite_get_file));
         api.register(Method::PUT, "/api/config/geosite/file", true, APIRoute!(API::api_config_geosite_put_file));
         api.register(Method::POST, "/api/config/geosite/download", true, APIRoute!(API::api_config_geosite_download));
-        api.register(Method::GET, "/api/config/check-domain-rule", false, APIRoute!(API::api_config_check_domain_rule));
+        api.register(Method::GET, "/api/config/check-domain-rule", true, APIRoute!(API::api_config_check_domain_rule));
         api
     }
 
@@ -402,7 +402,16 @@ impl API {
         req: Request<body::Incoming>,
     ) -> Result<Response<Full<Bytes>>, HttpError> {
         let params = API::get_params(&req);
-        let body_bytes = req.into_body().collect().await?.to_bytes();
+        let body_bytes = match http_body_util::Limited::new(req.into_body(), 1024 * 1024).collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+                return API::response_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Request body exceeds size limit.",
+                );
+            }
+            Err(_) => return API::response_error(StatusCode::BAD_REQUEST, "Failed to read request body."),
+        };
 
         let removed = if !body_bytes.is_empty() {
             let value: serde_json::Value = match serde_json::from_slice(&body_bytes) {
@@ -476,10 +485,20 @@ impl API {
         let unauth_response =
             || API::response_error(StatusCode::UNAUTHORIZED, "Incorrect username or password.");
         let token = HttpServer::get_token_from_header(&req)?;
-        let whole_body = String::from_utf8(req.into_body().collect().await?.to_bytes().into())?;
         if token.is_none() {
             return unauth_response();
         }
+        let body_bytes = match http_body_util::Limited::new(req.into_body(), 64 * 1024).collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+                return API::response_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Request body exceeds size limit.",
+                );
+            }
+            Err(_) => return API::response_error(StatusCode::BAD_REQUEST, "Failed to read request body."),
+        };
+        let whole_body = String::from_utf8(body_bytes.into())?;
 
         let password_info = match api_msg_parse_auth_password_change(whole_body.as_str()) {
             Ok(v) => v,
@@ -2009,6 +2028,11 @@ impl API {
             return API::response_error(StatusCode::BAD_REQUEST, "Missing field: content");
         }
         let content = content.unwrap().to_string();
+        let allow_empty = match v.get("allow_empty") {
+            None => true,
+            Some(serde_json::Value::Bool(value)) => *value,
+            Some(_) => return API::response_error(StatusCode::BAD_REQUEST, "allow_empty must be a boolean."),
+        };
 
         let ret = API::call_blocking(this, move || {
             // Resolve tag -> file path via get_geosite_list
@@ -2024,7 +2048,7 @@ impl API {
                 file.path.clone()
             };
 
-            let result = file_ops::write_geosite_file(&tag, &file_to_write, &content, true);
+            let result = file_ops::write_geosite_file(&tag, &file_to_write, &content, allow_empty);
             if let Err(e) = result {
                 return Err(e.to_string());
             }

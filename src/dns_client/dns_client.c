@@ -565,7 +565,7 @@ static void _dns_client_period_run_second(void)
 	_dns_client_add_pending_servers();
 }
 
-static void _dns_client_period_run(unsigned int msec)
+static void _dns_client_period_run(int run_second)
 {
 	struct dns_query_struct *query = NULL;
 	struct dns_query_struct *tmp = NULL;
@@ -597,7 +597,7 @@ static void _dns_client_period_run(unsigned int msec)
 		_dns_client_query_release(query);
 	}
 
-	if (msec % 10 == 0) {
+	if (run_second) {
 		_dns_client_period_run_second();
 	}
 }
@@ -612,26 +612,38 @@ static void *_dns_client_work(void *arg)
 	unsigned int sleep = 100;
 	int sleep_time = 0;
 	unsigned long expect_time = 0;
+	unsigned long next_second_time = 0;
 	unsigned long start_time = 0;
 
 	now = get_tick_count();
 	start_time = now;
 	expect_time = now + sleep;
+	next_second_time = now + 1000;
 
 	while (atomic_read(&client.run)) {
 		_dns_client_retire_servers();
+		_dns_client_process_local_addr_events();
 		now = get_tick_count();
 
 		if (now >= expect_time) {
 			unsigned long elapsed_from_start = now - start_time;
 			unsigned int current_period = (elapsed_from_start + sleep / 2) / sleep;
+			int run_second = 0;
 
 			if (current_period > msec) {
 				msec = current_period;
 			}
 
+			if (now >= next_second_time) {
+				run_second = 1;
+				next_second_time += 1000;
+				if (now >= next_second_time) {
+					next_second_time = now + 1000;
+				}
+			}
+
 			expect_time = start_time + (msec + 1) * sleep;
-			_dns_client_period_run(msec);
+			_dns_client_period_run(run_second);
 			msec++;
 
 			/* When client is idle, the sleep time is 1000ms, to reduce CPU usage */
@@ -643,6 +655,9 @@ static void *_dns_client_work(void *arg)
 				}
 			}
 			pthread_mutex_unlock(&client.domain_map_lock);
+			if (expect_time > next_second_time) {
+				expect_time = next_second_time;
+			}
 		}
 
 		sleep_time = (int)(expect_time - now);
@@ -656,16 +671,22 @@ static void *_dns_client_work(void *arg)
 			continue;
 		}
 
+		int need_local_addr_process = 0;
 		for (i = 0; i < num; i++) {
 			struct epoll_event *event = &events[i];
 			struct dns_server_info *server_info = (struct dns_server_info *)event->data.ptr;
 			if (event->data.fd == client.fd_wakeup) {
 				_dns_client_clear_wakeup_event();
+				need_local_addr_process = 1;
 
 				/* A query may have been added while the idle sleep skipped ticks: return to the
 				 * 100ms ticks so its retry is not postponed to the next second. */
-				msec = (get_tick_count() - start_time) / sleep;
+				now = get_tick_count();
+				msec = (now - start_time) / sleep;
 				expect_time = start_time + (msec + 1) * sleep;
+				if (expect_time > next_second_time) {
+					expect_time = next_second_time;
+				}
 				continue;
 			}
 
@@ -678,6 +699,9 @@ static void *_dns_client_work(void *arg)
 				_dns_client_process(server_info, event, now);
 			}
 		}
+		if (need_local_addr_process) {
+			_dns_client_process_local_addr_events();
+		}
 	}
 
 	_dns_client_retire_servers();
@@ -689,11 +713,6 @@ static void *_dns_client_work(void *arg)
 
 int dns_client_init(void)
 {
-	pthread_attr_t attr;
-	int epollfd = -1;
-	int fd_wakeup = -1;
-	int ret = 0;
-
 	if (is_client_init == 1) {
 		return -1;
 	}
@@ -703,25 +722,38 @@ int dns_client_init(void)
 	}
 
 	memset(&client, 0, sizeof(client));
-	pthread_attr_init(&attr);
+	client.fd_wakeup = -1;
 	atomic_set(&client.dns_server_num, 0);
 	atomic_set(&client.dns_server_prohibit_num, 0);
 	atomic_set(&client.run_period, 0);
 
-	epollfd = epoll_create1(EPOLL_CLOEXEC);
-	if (epollfd < 0) {
+	if (pthread_mutex_init(&client.server_list_lock, NULL) != 0) {
+		return -1;
+	}
+	if (pthread_mutex_init(&client.local_addr_lock, NULL) != 0) {
+		goto destroy_server_lock;
+	}
+	if (pthread_mutex_init(&client.domain_map_lock, NULL) != 0) {
+		goto destroy_local_lock;
+	}
+	INIT_LIST_HEAD(&client.dns_server_list);
+	INIT_LIST_HEAD(&client.retired_servers);
+	INIT_LIST_HEAD(&client.local_addr_events);
+	INIT_LIST_HEAD(&client.dns_request_list);
+	hash_init(client.domain_map);
+	hash_init(client.group);
+
+	client.epoll_fd = epoll_create1(EPOLL_CLOEXEC);
+	if (client.epoll_fd < 0) {
 		tlog(TLOG_ERROR, "create epoll failed, %s\n", strerror(errno));
 		goto errout;
 	}
 
-	pthread_mutex_init(&client.server_list_lock, NULL);
-	INIT_LIST_HEAD(&client.dns_server_list);
-	INIT_LIST_HEAD(&client.retired_servers);
-
-	pthread_mutex_init(&client.domain_map_lock, NULL);
-	hash_init(client.domain_map);
-	hash_init(client.group);
-	INIT_LIST_HEAD(&client.dns_request_list);
+	client.fd_wakeup = _dns_client_create_wakeup_event();
+	if (client.fd_wakeup < 0) {
+		tlog(TLOG_ERROR, "create wakeup event failed, %s\n", strerror(errno));
+		goto errout;
+	}
 
 	if (dns_client_add_group(DNS_SERVER_GROUP_DEFAULT) != 0) {
 		tlog(TLOG_ERROR, "add default server group failed.");
@@ -733,44 +765,44 @@ int dns_client_init(void)
 		goto errout;
 	}
 
-	client.epoll_fd = epollfd;
+	/* Once started, the worker owns epoll_fd and closes it on exit. */
 	atomic_set(&client.run, 1);
-
-	/* start work task */
-	ret = pthread_create(&client.tid, &attr, _dns_client_work, NULL);
+	int ret = pthread_create(&client.tid, NULL, _dns_client_work, NULL);
 	if (ret != 0) {
-		tlog(TLOG_ERROR, "create client work thread failed, %s\n", strerror(errno));
-		goto errout;
-	}
-
-	fd_wakeup = _dns_client_create_wakeup_event();
-	if (fd_wakeup < 0) {
-		tlog(TLOG_ERROR, "create wakeup event failed, %s\n", strerror(errno));
-		goto errout;
-	}
-
-	client.fd_wakeup = fd_wakeup;
-	is_client_init = 1;
-
-	return 0;
-errout:
-	if (client.tid) {
-		void *retval = NULL;
 		atomic_set(&client.run, 0);
-		pthread_join(client.tid, &retval);
-		client.tid = 0;
+		tlog(TLOG_ERROR, "create client work thread failed, %s\n", strerror(ret));
+		goto errout;
 	}
 
-	if (epollfd > 0) {
-		close(epollfd);
+	is_client_init = 1;
+	return 0;
+
+errout:
+	_dns_client_server_remove_all();
+	_dns_client_group_remove_all();
+	_dns_client_close_wakeup_event();
+	if (client.epoll_fd >= 0) {
+		close(client.epoll_fd);
+		client.epoll_fd = -1;
 	}
 
-	if (fd_wakeup > 0) {
-		close(fd_wakeup);
+	{
+		struct dns_client_local_addr_event *event = NULL;
+		struct dns_client_local_addr_event *tmp = NULL;
+		pthread_mutex_lock(&client.local_addr_lock);
+		list_for_each_entry_safe(event, tmp, &client.local_addr_events, list)
+		{
+			list_del_init(&event->list);
+			free(event);
+		}
+		pthread_mutex_unlock(&client.local_addr_lock);
 	}
 
-	pthread_mutex_destroy(&client.server_list_lock);
 	pthread_mutex_destroy(&client.domain_map_lock);
+destroy_local_lock:
+	pthread_mutex_destroy(&client.local_addr_lock);
+destroy_server_lock:
+	pthread_mutex_destroy(&client.server_list_lock);
 
 	return -1;
 }
@@ -796,7 +828,20 @@ void dns_client_exit(void)
 	_dns_client_query_remove_all();
 	_dns_client_group_remove_all();
 
+	{
+		struct dns_client_local_addr_event *event = NULL;
+		struct dns_client_local_addr_event *tmp = NULL;
+		pthread_mutex_lock(&client.local_addr_lock);
+		list_for_each_entry_safe(event, tmp, &client.local_addr_events, list)
+		{
+			list_del_init(&event->list);
+			free(event);
+		}
+		pthread_mutex_unlock(&client.local_addr_lock);
+	}
+
 	pthread_mutex_destroy(&client.server_list_lock);
+	pthread_mutex_destroy(&client.local_addr_lock);
 	pthread_mutex_destroy(&client.domain_map_lock);
 	if (client.ssl_ctx) {
 		SSL_CTX_free(client.ssl_ctx);

@@ -636,35 +636,88 @@ int dns_client_add_server(const char *server_ip, int port, dns_server_type_t ser
 	return _dns_client_add_server_pending(server_ip, NULL, port, server_type, flags, 1);
 }
 
-/* TCP would retransmit on such a connection for many minutes and never get an answer. */
+/* Queue invalidation so the client thread owns TLS/socket teardown (avoids cross-thread SSL_free UAF). */
 void dns_client_close_local_addr(const unsigned char *addr, int addr_len)
 {
+	struct dns_client_local_addr_event *event = NULL;
+
+	if (addr == NULL || (addr_len != DNS_RR_A_LEN && addr_len != DNS_RR_AAAA_LEN)) {
+		return;
+	}
+	if (!atomic_read(&client.run)) {
+		return;
+	}
+
+	pthread_mutex_lock(&client.local_addr_lock);
+	list_for_each_entry(event, &client.local_addr_events, list)
+	{
+		if (event->addr_len == addr_len && memcmp(event->addr, addr, addr_len) == 0) {
+			pthread_mutex_unlock(&client.local_addr_lock);
+			_dns_client_do_wakeup_event();
+			return;
+		}
+	}
+
+	event = malloc(sizeof(*event));
+	if (event == NULL) {
+		pthread_mutex_unlock(&client.local_addr_lock);
+		return;
+	}
+	memset(event, 0, sizeof(*event));
+	memcpy(event->addr, addr, addr_len);
+	event->addr_len = addr_len;
+	list_add_tail(&event->list, &client.local_addr_events);
+	pthread_mutex_unlock(&client.local_addr_lock);
+
+	_dns_client_do_wakeup_event();
+}
+
+/* TCP would retransmit on such a connection for many minutes and never get an answer. */
+void _dns_client_process_local_addr_events(void)
+{
+	struct dns_client_local_addr_event *event = NULL;
+	struct dns_client_local_addr_event *tmp = NULL;
 	struct dns_server_info *server_info = NULL;
+	LIST_HEAD(events);
+
+	pthread_mutex_lock(&client.local_addr_lock);
+	list_splice_init(&client.local_addr_events, &events);
+	pthread_mutex_unlock(&client.local_addr_lock);
+
+	if (list_empty(&events)) {
+		return;
+	}
 
 	pthread_mutex_lock(&client.server_list_lock);
-	list_for_each_entry(server_info, &client.dns_server_list, list)
+	list_for_each_entry_safe(event, tmp, &events, list)
 	{
-		struct sockaddr_storage local = {0};
-		socklen_t local_len = sizeof(local);
-		const void *local_addr = NULL;
+		list_for_each_entry(server_info, &client.dns_server_list, list)
+		{
+			struct sockaddr_storage local = {0};
+			socklen_t local_len = sizeof(local);
+			const void *local_addr = NULL;
 
-		pthread_mutex_lock(&server_info->lock);
-		int ret = getsockname(server_info->fd, (struct sockaddr *)&local, &local_len);
-		pthread_mutex_unlock(&server_info->lock);
-		if (ret != 0) {
-			continue;
+			pthread_mutex_lock(&server_info->lock);
+			int ret = server_info->fd > 0 ? getsockname(server_info->fd, (struct sockaddr *)&local, &local_len) : -1;
+			if (ret == 0) {
+				if (local.ss_family == AF_INET && event->addr_len == DNS_RR_A_LEN) {
+					local_addr = &((struct sockaddr_in *)&local)->sin_addr;
+				} else if (local.ss_family == AF_INET6 && event->addr_len == DNS_RR_AAAA_LEN) {
+					local_addr = &((struct sockaddr_in6 *)&local)->sin6_addr;
+				}
+			}
+			if (local_addr != NULL && memcmp(local_addr, event->addr, event->addr_len) == 0) {
+				server_info->recv_buff.len = 0;
+				server_info->send_buff.len = 0;
+				pthread_mutex_unlock(&server_info->lock);
+				tlog(TLOG_INFO, "local address of the connection to server %s is gone, close it.", server_info->ip);
+				_dns_client_close_socket(server_info);
+			} else {
+				pthread_mutex_unlock(&server_info->lock);
+			}
 		}
-
-		if (local.ss_family == AF_INET && addr_len == DNS_RR_A_LEN) {
-			local_addr = &((struct sockaddr_in *)&local)->sin_addr;
-		} else if (local.ss_family == AF_INET6 && addr_len == DNS_RR_AAAA_LEN) {
-			local_addr = &((struct sockaddr_in6 *)&local)->sin6_addr;
-		}
-
-		if (local_addr != NULL && memcmp(local_addr, addr, addr_len) == 0) {
-			tlog(TLOG_INFO, "local address of the connection to server %s is gone, close it.", server_info->ip);
-			_dns_client_close_socket(server_info);
-		}
+		list_del_init(&event->list);
+		free(event);
 	}
 	pthread_mutex_unlock(&client.server_list_lock);
 }

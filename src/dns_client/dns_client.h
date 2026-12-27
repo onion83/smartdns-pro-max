@@ -204,6 +204,12 @@ struct dns_server_group {
 	struct list_head head;
 };
 
+struct dns_client_local_addr_event {
+	struct list_head list;
+	unsigned char addr[DNS_RR_AAAA_LEN];
+	int addr_len;
+};
+
 /* dns client */
 struct dns_client {
 	pthread_t tid;
@@ -214,6 +220,10 @@ struct dns_client {
 	pthread_mutex_t server_list_lock;
 	struct list_head dns_server_list;
 	struct list_head retired_servers;
+
+	/* invalidated local addresses queued by server thread for client thread teardown */
+	pthread_mutex_t local_addr_lock;
+	struct list_head local_addr_events;
 
 	SSL_CTX *ssl_ctx;
 	SSL_CTX *ssl_quic_ctx;

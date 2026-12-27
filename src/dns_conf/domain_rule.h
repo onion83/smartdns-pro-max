@@ -51,6 +51,14 @@ const char *dns_conf_check_domain_group(const char *domain);
 int dns_conf_check_domain_rule(const char *domain, struct domain_rule_check_result *result);
 void _domain_rule_auto_name_reset(void);
 
+/* Reader-writer lock protecting live domain_rule ART roots during hot-reload swap.
+ * Leaf lock: never acquire recursively (musl writer-preferred rwlocks deadlock on
+ * recursive rdlock) and never nest other locks inside wrlock. */
+void dns_conf_domain_rule_rdlock(void);
+void dns_conf_domain_rule_rdunlock(void);
+void dns_conf_domain_rule_wrlock(void);
+void dns_conf_domain_rule_wrunlock(void);
+
 #ifdef __cplusplus
 }
 #endif /*__cplusplus */

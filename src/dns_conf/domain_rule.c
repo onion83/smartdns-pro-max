@@ -38,9 +38,32 @@
 #include <arpa/inet.h>
 #include <getopt.h>
 #include <netdb.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+static pthread_rwlock_t _dns_conf_domain_rule_rwlock = PTHREAD_RWLOCK_INITIALIZER;
+
+void dns_conf_domain_rule_rdlock(void)
+{
+	pthread_rwlock_rdlock(&_dns_conf_domain_rule_rwlock);
+}
+
+void dns_conf_domain_rule_rdunlock(void)
+{
+	pthread_rwlock_unlock(&_dns_conf_domain_rule_rwlock);
+}
+
+void dns_conf_domain_rule_wrlock(void)
+{
+	pthread_rwlock_wrlock(&_dns_conf_domain_rule_rwlock);
+}
+
+void dns_conf_domain_rule_wrunlock(void)
+{
+	pthread_rwlock_unlock(&_dns_conf_domain_rule_rwlock);
+}
 
 static inline uint8_t _get_required_capacity(enum domain_rule type, uint8_t current_capacity)
 {
@@ -189,7 +212,7 @@ void _config_domain_rule_pool_clear(void)
 struct dns_rule_info {
 	int size;
 	int (*get_size)(struct dns_rule *rule);
-	void (*clone)(struct dns_rule *new_rule, struct dns_rule *old_rule);
+	int (*clone)(struct dns_rule *new_rule, struct dns_rule *old_rule);
 	void (*append)(struct dns_rule *curr_rule, struct dns_rule *new_rule);
 	void (*destroy)(struct dns_rule *rule);
 	unsigned char is_list : 1;
@@ -207,7 +230,7 @@ static int _rule_address_ipv6_get_size(struct dns_rule *rule)
 	return sizeof(struct dns_rule_address_IPV6) + ((struct dns_rule_address_IPV6 *)rule)->addr_num * DNS_RR_AAAA_LEN;
 }
 
-static void _rule_https_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
+static int _rule_https_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
 {
 	struct dns_https_record_rule *new_https = (struct dns_https_record_rule *)new_rule;
 	struct dns_https_record_rule *old_https = (struct dns_https_record_rule *)old_rule;
@@ -224,9 +247,10 @@ static void _rule_https_clone(struct dns_rule *new_rule, struct dns_rule *old_ru
 			}
 		}
 	}
+	return 0;
 }
 
-static void _rule_srv_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
+static int _rule_srv_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
 {
 	struct dns_srv_record_rule *new_srv = (struct dns_srv_record_rule *)new_rule;
 	struct dns_srv_record_rule *old_srv = (struct dns_srv_record_rule *)old_rule;
@@ -243,9 +267,10 @@ static void _rule_srv_clone(struct dns_rule *new_rule, struct dns_rule *old_rule
 			}
 		}
 	}
+	return 0;
 }
 
-static void _rule_txt_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
+static int _rule_txt_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
 {
 	struct dns_txt_record_rule *new_txt = (struct dns_txt_record_rule *)new_rule;
 	struct dns_txt_record_rule *old_txt = (struct dns_txt_record_rule *)old_rule;
@@ -262,9 +287,10 @@ static void _rule_txt_clone(struct dns_rule *new_rule, struct dns_rule *old_rule
 			}
 		}
 	}
+	return 0;
 }
 
-static void _rule_nftset_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
+static int _rule_nftset_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
 {
 	struct dns_nftset_rule *new_nft = (struct dns_nftset_rule *)new_rule;
 	struct dns_nftset_rule *old_nft = (struct dns_nftset_rule *)old_rule;
@@ -274,7 +300,7 @@ static void _rule_nftset_clone(struct dns_rule *new_rule, struct dns_rule *old_r
 	for (old_nft = old_nft->next; old_nft; old_nft = old_nft->next) {
 		struct dns_nftset_rule *copy = (struct dns_nftset_rule *)_new_dns_rule(old_rule->rule);
 		if (!copy) {
-			break;
+			return -1;
 		}
 		copy->familyname = old_nft->familyname;
 		copy->nfttablename = old_nft->nfttablename;
@@ -283,9 +309,10 @@ static void _rule_nftset_clone(struct dns_rule *new_rule, struct dns_rule *old_r
 		prev->next = copy;
 		prev = copy;
 	}
+	return 0;
 }
 
-static void _rule_ipset_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
+static int _rule_ipset_clone(struct dns_rule *new_rule, struct dns_rule *old_rule)
 {
 	struct dns_ipset_rule *new_ipset = (struct dns_ipset_rule *)new_rule;
 	struct dns_ipset_rule *old_ipset = (struct dns_ipset_rule *)old_rule;
@@ -295,13 +322,36 @@ static void _rule_ipset_clone(struct dns_rule *new_rule, struct dns_rule *old_ru
 	for (old_ipset = old_ipset->next; old_ipset; old_ipset = old_ipset->next) {
 		struct dns_ipset_rule *copy = (struct dns_ipset_rule *)_new_dns_rule(old_rule->rule);
 		if (!copy) {
-			break;
+			return -1;
 		}
 		copy->ipsetname = old_ipset->ipsetname;
 		copy->next = NULL;
 		prev->next = copy;
 		prev = copy;
 	}
+	return 0;
+}
+
+/* A replay starts from live actions, so an unchanged set must not be appended again. */
+static int _rule_set_contains(const struct dns_rule *head, const struct dns_rule *rule)
+{
+	if (head->rule == DOMAIN_RULE_NFTSET_IP || head->rule == DOMAIN_RULE_NFTSET_IP6) {
+		const struct dns_nftset_rule *item = (const struct dns_nftset_rule *)rule;
+		for (const struct dns_nftset_rule *p = (const struct dns_nftset_rule *)head; p; p = p->next) {
+			if (strcmp(p->familyname, item->familyname) == 0 && strcmp(p->nfttablename, item->nfttablename) == 0 &&
+				strcmp(p->nftsetname, item->nftsetname) == 0) {
+				return 1;
+			}
+		}
+	} else {
+		const struct dns_ipset_rule *item = (const struct dns_ipset_rule *)rule;
+		for (const struct dns_ipset_rule *p = (const struct dns_ipset_rule *)head; p; p = p->next) {
+			if (strcmp(p->ipsetname, item->ipsetname) == 0) {
+				return 1;
+			}
+		}
+	}
+	return 0;
 }
 
 static void _rule_nftset_append(struct dns_rule *curr_rule, struct dns_rule *new_rule)
@@ -554,8 +604,9 @@ static struct dns_rule *_dns_rule_clone(struct dns_rule *rule)
 	memcpy(new_rule, rule, size);
 	atomic_set(&new_rule->refcnt, 1);
 
-	if (dns_rule_info_table[rule->rule].clone) {
-		dns_rule_info_table[rule->rule].clone(new_rule, rule);
+	if (dns_rule_info_table[rule->rule].clone && dns_rule_info_table[rule->rule].clone(new_rule, rule) != 0) {
+		_dns_rule_put(new_rule);
+		return NULL;
 	}
 
 	return new_rule;
@@ -986,6 +1037,12 @@ int _config_domain_rule_add(const char *domain, enum domain_rule type, void *rul
 	/* Get existing domain rule */
 	domain_rule = art_search(&rg->domain_rule.tree, (unsigned char *)domain_key, len);
 
+	if (domain_rule && (unsigned int)type < domain_rule->capacity && domain_rule->rules[type] &&
+		dns_rule_info_table[type].is_list && geosite_is_replaying() &&
+		_rule_set_contains(domain_rule->rules[type], rule)) {
+		return 0;
+	}
+
 	struct dns_domain_rule *old_ptr = domain_rule;
 
 	/* Ensure capacity for the new rule type */
@@ -998,6 +1055,17 @@ int _config_domain_rule_add(const char *domain, enum domain_rule type, void *rul
 	/* Publish new/private/grown values only after applying the rule. */
 	if (domain_rule != old_ptr) {
 		add_domain_rule = domain_rule;
+	}
+
+	/* A private leaf can still share a list head with the live tree or an inherited group. */
+	struct dns_rule *head = domain_rule->rules[type];
+	if (head && dns_rule_info_table[type].is_list && atomic_read(&head->refcnt) > 1) {
+		struct dns_rule *copy = _dns_rule_clone(head);
+		if (copy == NULL) {
+			goto errout;
+		}
+		domain_rule->rules[type] = copy;
+		_dns_rule_put(head);
 	}
 
 	/* add new rule to domain */
@@ -1331,8 +1399,6 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 			tlog(TLOG_ERROR, "domain set '%s' not found.", set_ref);
 			goto errout;
 		}
-		/* Save for reload on geosite data update */
-		geosite_save_domain_rule(value, argc, argv);
 	} else {
 		if (_get_domain(value, domain, sizeof(domain), &value) != 0) {
 			tlog(TLOG_ERROR, "failed to parse domain '%s'", argv[1]);
@@ -1346,8 +1412,6 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 				tlog(TLOG_ERROR, "domain set '%s' not found.", set_ref);
 				goto errout;
 			}
-			/* Save for reload on geosite data update */
-			geosite_save_domain_rule(domain, argc, argv);
 		}
 	}
 
@@ -1369,7 +1433,8 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 		}
 	}
 
-	if (group != NULL) {
+	/* Replay has already pushed the saved group's candidate, including for -g. */
+	if (group != NULL && !geosite_is_replaying()) {
 		struct dns_conf_group *existing_group = _config_rule_group_get(group);
 		if (existing_group) {
 			if (!_config_push_temp_rule_group(existing_group))
@@ -1377,6 +1442,10 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 		} else if (_config_current_group_push(group, NULL))
 			goto errout;
 		group_pushed = 1;
+	}
+
+	if (set_ref != NULL && !geosite_is_replaying()) {
+		geosite_save_domain_rule(domain, argc, argv);
 	}
 
 	/* process extra options */
@@ -1769,8 +1838,14 @@ int dns_conf_check_domain_rule(const char *domain, struct domain_rule_check_resu
 	}
 	struct dns_match_runtime *runtime = dns_match_acquire();
 	struct dns_request_domain_rule rules = {0};
-	_dns_server_get_domain_rule_by_domain_ext(conf, runtime, &rules, DOMAIN_RULE_GROUP, domain, 0);
+	char upstream[DNS_GROUP_NAME_LEN];
+	int fill_servers = 0;
+
+	safe_strncpy(upstream, "default", sizeof(upstream));
+	dns_conf_domain_rule_rdlock();
+	_dns_server_get_domain_rule_by_domain_ext_locked(conf, runtime, &rules, DOMAIN_RULE_GROUP, domain, 0);
 	if (rules.match_error) {
+		dns_conf_domain_rule_rdunlock();
 		dns_match_release(runtime);
 		return -1;
 	}
@@ -1781,8 +1856,9 @@ int dns_conf_check_domain_rule(const char *domain, struct domain_rule_check_resu
 			conf = selected;
 	}
 	memset(&rules, 0, sizeof(rules));
-	_dns_server_get_domain_rule_by_domain_ext(conf, runtime, &rules, -1, domain, 0);
+	_dns_server_get_domain_rule_by_domain_ext_locked(conf, runtime, &rules, -1, domain, 0);
 	if (rules.match_error) {
+		dns_conf_domain_rule_rdunlock();
 		dns_match_release(runtime);
 		return -1;
 	}
@@ -1797,13 +1873,17 @@ int dns_conf_check_domain_rule(const char *domain, struct domain_rule_check_resu
 		result->action = DOMAIN_ACTION_ADDRESS;
 		safe_strncpy(result->matched_pattern, domain, sizeof(result->matched_pattern));
 	} else {
-		const char *upstream = "default";
 		if (rules.rules[DOMAIN_RULE_NAMESERVER]) {
-			upstream = ((struct dns_nameserver_rule *)rules.rules[DOMAIN_RULE_NAMESERVER])->group_name;
+			const char *ns_group = ((struct dns_nameserver_rule *)rules.rules[DOMAIN_RULE_NAMESERVER])->group_name;
+			if (ns_group)
+				safe_strncpy(upstream, ns_group, sizeof(upstream));
 			result->action = DOMAIN_ACTION_NAMESERVER;
 		}
-		_fill_dns_server_list(upstream, result);
+		fill_servers = 1;
 	}
+	dns_conf_domain_rule_rdunlock();
+	if (fill_servers)
+		_fill_dns_server_list(upstream, result);
 	dns_match_release(runtime);
 	return 0;
 }

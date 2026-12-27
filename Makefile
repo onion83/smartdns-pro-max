@@ -79,7 +79,7 @@ PLUGINS += plugin/dhcp_server
 endif
 
 define PLUGINS_TARGETS
-    $(foreach plugin,$(PLUGINS),$(MAKE) $(MFLAGS) DESTDIR=$(DESTDIR) -C $(plugin) $(1);)
+    set -e; $(foreach plugin,$(PLUGINS),$(MAKE) $(MFLAGS) DESTDIR=$(DESTDIR) -C $(plugin) $(1);)
 endef
 
 .PHONY: all clean install help SMARTDNS_BIN 

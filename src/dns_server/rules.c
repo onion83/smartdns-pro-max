@@ -17,6 +17,7 @@
  */
 
 #include "rules.h"
+#include "../dns_conf/domain_rule.h"
 #include "address.h"
 #include "dns_server.h"
 #include "ip_rule.h"
@@ -266,9 +267,9 @@ static int policy_walk_match(void *data, const unsigned char *key, uint32_t len,
 	}
 	return 0;
 }
-void _dns_server_get_domain_rule_by_domain_ext(struct dns_conf_group *conf, struct dns_match_runtime *runtime,
-											   struct dns_request_domain_rule *request_domain_rule, int rule_index,
-											   const char *domain, int out_log)
+void _dns_server_get_domain_rule_by_domain_ext_locked(struct dns_conf_group *conf, struct dns_match_runtime *runtime,
+													  struct dns_request_domain_rule *request_domain_rule,
+													  int rule_index, const char *domain, int out_log)
 {
 	int domain_len = 0;
 	char domain_key[DNS_MAX_CNAME_LEN] = {0};
@@ -347,6 +348,21 @@ void _dns_server_get_domain_rule_by_domain_ext(struct dns_conf_group *conf, stru
 	}
 }
 
+void _dns_server_domain_rule_release(struct dns_request_domain_rule *domain_rule)
+{
+	if (domain_rule == NULL) {
+		return;
+	}
+
+	for (int i = 0; i < DOMAIN_RULE_MAX; i++) {
+		if (domain_rule->rules[i] != NULL) {
+			_dns_rule_put(domain_rule->rules[i]);
+			domain_rule->rules[i] = NULL;
+		}
+	}
+	memset(domain_rule, 0, sizeof(*domain_rule));
+}
+
 void _dns_server_get_domain_rule(struct dns_request *request)
 {
 	if (_dns_server_has_bind_flag(request, BIND_FLAG_NO_RULES) == 0) {
@@ -378,6 +394,37 @@ int _dns_server_passthrough_rule_check(struct dns_request *request, const char *
 
 		tlog(TLOG_DEBUG, "inquery failed, %s, rcode = %d, id = %d\n", domain, packet->head.rcode, packet->head.id);
 		return 0;
+	}
+
+	/* Follow the CNAME chain by name before checking A/AAAA records, regardless of record order. */
+	for (int hop = 0; hop < DNS_SERVER_MAX_CNAME_HOP; hop++) {
+		int found = 0;
+		const char *cur = hop == 0 ? domain : cname;
+
+		for (j = 1; j < DNS_RRS_OPT && found == 0; j++) {
+			rrs = dns_get_rrs_start(packet, j, &rr_count);
+			for (i = 0; i < rr_count && rrs; i++, rrs = dns_get_rrs_next(packet, rrs)) {
+				char domain_name[DNS_MAX_CNAME_LEN] = {0};
+				char domain_cname[DNS_MAX_CNAME_LEN] = {0};
+				int cname_ttl = 0;
+
+				if (rrs->type != DNS_T_CNAME) {
+					continue;
+				}
+				dns_get_CNAME(rrs, domain_name, DNS_MAX_CNAME_LEN, &cname_ttl, domain_cname, DNS_MAX_CNAME_LEN);
+				if (strncasecmp(domain_name, cur, DNS_MAX_CNAME_LEN - 1) != 0) {
+					continue;
+				}
+				safe_strncpy(cname, domain_cname, sizeof(cname));
+				ttl = cname_ttl;
+				found = 1;
+				break;
+			}
+		}
+
+		if (found == 0) {
+			break;
+		}
 	}
 
 	for (j = 1; j < DNS_RRS_OPT; j++) {
@@ -481,9 +528,9 @@ int _dns_server_passthrough_rule_check(struct dns_request *request, const char *
 				ttl = _dns_server_get_conf_ttl(request, ttl_tmp);
 				_dns_server_request_release(request);
 			} break;
-			case DNS_T_CNAME: {
-				dns_get_CNAME(rrs, name, DNS_MAX_CNAME_LEN, &ttl, cname, DNS_MAX_CNAME_LEN);
-			} break;
+			case DNS_T_CNAME:
+				/* CNAME chain was already resolved by name before checking A/AAAA records. */
+				break;
 			case DNS_T_HTTPS: {
 				struct dns_https_record_rule *https_record_rule = _dns_server_get_dns_rule(request, DOMAIN_RULE_HTTPS);
 				if (https_record_rule) {
@@ -922,7 +969,15 @@ void _dns_server_get_domain_rule_by_domain(struct dns_request *request, const ch
 		request->match_runtime = dns_match_acquire();
 		request->match_runtime_pinned = 1;
 	}
-	_dns_server_get_domain_rule_by_domain_ext(request->conf, request->match_runtime, &request->domain_rule, -1, domain,
-											  out_log);
+	_dns_server_domain_rule_release(&request->domain_rule);
+	dns_conf_domain_rule_rdlock();
+	_dns_server_get_domain_rule_by_domain_ext_locked(request->conf, request->match_runtime, &request->domain_rule, -1,
+													 domain, out_log);
+	for (int i = 0; i < DOMAIN_RULE_MAX; i++) {
+		if (request->domain_rule.rules[i] != NULL) {
+			_dns_rule_get(request->domain_rule.rules[i]);
+		}
+	}
+	dns_conf_domain_rule_rdunlock();
 	request->skip_domain_rule = 1;
 }

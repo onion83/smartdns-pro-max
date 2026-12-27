@@ -43,6 +43,7 @@ struct dns_match_runtime {
 	gs_db *db;
 	size_t group_count;
 	size_t rule_count;
+	unsigned selector_count;
 	struct {
 		gs_selector **items;
 		size_t count;
@@ -206,7 +207,7 @@ int dns_match_test(unsigned id, const char *domain, const struct dns_match_runti
 		return 0;
 	const struct matcher *m = &matchers[id - 1];
 	if (m->kind == DNS_MATCH_GEOSITE) {
-		if (!runtime || !runtime->selectors[id - 1].items)
+		if (!runtime || id > runtime->selector_count || !runtime->selectors[id - 1].items)
 			return -1;
 		for (size_t j = 0; j < runtime->selectors[id - 1].count; j++) {
 			gs_error error;
@@ -321,7 +322,7 @@ void dns_match_release(struct dns_match_runtime *r)
 	if (!r || atomic_fetch_sub_explicit(&r->refs, 1, memory_order_acq_rel) != 1)
 		return;
 	if (r->selectors) {
-		for (unsigned i = 0; i < count; i++) {
+		for (unsigned i = 0; i < r->selector_count; i++) {
 			for (size_t j = 0; j < r->selectors[i].count; j++)
 				api.free_selector(r->selectors[i].items[j]);
 			free(r->selectors[i].items);
@@ -331,22 +332,34 @@ void dns_match_release(struct dns_match_runtime *r)
 	if (r->db)
 		api.close(r->db);
 	free(r);
-	atomic_fetch_sub_explicit(&live, 1, memory_order_relaxed);
+	atomic_fetch_sub_explicit(&live, 1, memory_order_release);
 }
 struct dns_match_runtime *dns_match_prepare(const char *path)
 {
-	if (atomic_load_explicit(&live, memory_order_relaxed) >= 4 || load_api()) {
+	if (load_api()) {
 		tlog(TLOG_ERROR, "geosite-db: preparation refused (library unavailable or four retained generations)");
 		return NULL;
 	}
+	unsigned cur_live = atomic_load_explicit(&live, memory_order_acquire);
+	for (;;) {
+		if (cur_live >= 4) {
+			tlog(TLOG_ERROR, "geosite-db: preparation refused (library unavailable or four retained generations)");
+			return NULL;
+		}
+		if (atomic_compare_exchange_weak_explicit(&live, &cur_live, cur_live + 1, memory_order_acq_rel,
+												  memory_order_acquire))
+			break;
+	}
 	struct dns_match_runtime *r = calloc(1, sizeof(*r));
-	if (!r)
+	if (!r) {
+		atomic_fetch_sub_explicit(&live, 1, memory_order_release);
 		return NULL;
+	}
 	atomic_init(&r->refs, 1);
-	atomic_fetch_add_explicit(&live, 1, memory_order_relaxed);
 	gs_error error;
+	unsigned selector_count = count;
 	size_t selected_count = 0;
-	for (unsigned i = 0; i < count; i++)
+	for (unsigned i = 0; i < selector_count; i++)
 		if (matchers[i].active && matchers[i].kind == DNS_MATCH_GEOSITE)
 			selected_count += matchers[i].tag_count;
 	if (selected_count > 100000) {
@@ -360,7 +373,7 @@ struct dns_match_runtime *dns_match_prepare(const char *path)
 		return NULL;
 	}
 	size_t next = 0;
-	for (unsigned i = 0; i < count; i++)
+	for (unsigned i = 0; i < selector_count; i++)
 		if (matchers[i].active && matchers[i].kind == DNS_MATCH_GEOSITE)
 			for (size_t j = 0; j < matchers[i].tag_count; j++)
 				selected[next++] = matchers[i].tags[j];
@@ -371,18 +384,18 @@ struct dns_match_runtime *dns_match_prepare(const char *path)
 		dns_match_release(r);
 		return NULL;
 	}
-	r->selectors = calloc(count ? count : 1, sizeof(*r->selectors));
+	r->selectors = calloc(selector_count ? selector_count : 1, sizeof(*r->selectors));
 	if (!r->selectors) {
 		dns_match_release(r);
 		return NULL;
 	}
+	r->selector_count = selector_count;
 	gs_snapshot *s = api.acquire(r->db);
 	r->group_count = api.group_count(s);
 	r->rule_count = api.rule_count(s);
-	for (unsigned i = 0; i < count; i++) {
+	for (unsigned i = 0; i < selector_count; i++) {
 		if (!matchers[i].active || matchers[i].kind != DNS_MATCH_GEOSITE)
 			continue;
-		r->selectors[i].count = matchers[i].tag_count;
 		r->selectors[i].items = calloc(matchers[i].tag_count, sizeof(*r->selectors[i].items));
 		if (!r->selectors[i].items) {
 			api.release(s);
@@ -397,6 +410,7 @@ struct dns_match_runtime *dns_match_prepare(const char *path)
 				dns_match_release(r);
 				return NULL;
 			}
+			r->selectors[i].count++;
 		}
 	}
 	api.release(s);
@@ -458,7 +472,7 @@ void dns_match_destroy(void)
 {
 	dns_match_publish(NULL);
 	/* Configuration teardown follows request shutdown. Never unload pinned code. */
-	if (atomic_load_explicit(&live, memory_order_relaxed)) {
+	if (atomic_load_explicit(&live, memory_order_acquire)) {
 		tlog(TLOG_ERROR, "geosite-db: runtime still pinned at teardown; retaining library and selectors");
 		return;
 	}

@@ -231,7 +231,7 @@ def legacy_coexistence_checks(root):
     folder = root / 'legacy-coexistence'; folder.mkdir()
     cache = folder / 'cache'; cache.mkdir()
     lists = folder / 'lists'; lists.mkdir()
-    example = (ROOT / 'examples/conf/geosite.conf').read_text().replace('/smartdns/data', str(cache))
+    example = (ROOT / 'examples/conf/geosite-list.conf').read_text().replace('/smartdns/data', str(cache))
     sources = re.findall(r'(?m)^geosite-dat (\S+) https?://\S+', example)
     expect(len(sources) == 11, 'example legacy GeoSite sources are included')
     for index, name in enumerate(sources):

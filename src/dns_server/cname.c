@@ -17,6 +17,7 @@
  */
 
 #include "cname.h"
+#include "../dns_conf/domain_rule.h"
 #include "address.h"
 #include "request.h"
 #include "rule_trace.h"
@@ -26,11 +27,17 @@
 
 static void _dns_server_finish_ip_rule_cname(struct dns_request *request)
 {
+	int done = 0;
+
+	pthread_mutex_lock(&request->ip_map_lock);
 	if (request->ip_rule_cname_timed_out) {
+		pthread_mutex_unlock(&request->ip_map_lock);
 		return;
 	}
+	done = atomic_dec_and_test(&request->ip_rule_cname_wait);
+	pthread_mutex_unlock(&request->ip_map_lock);
 
-	if (atomic_dec_and_test(&request->ip_rule_cname_wait)) {
+	if (done) {
 		_dns_server_request_complete_with_all_IPs(request, 1);
 	}
 }
@@ -111,17 +118,28 @@ static DNS_CHILD_POST_RESULT _dns_server_process_ip_rule_cname_callback(struct d
 /* Look the targets up as soon as an answer names them, while the other upstreams are still answering. */
 void _dns_server_process_ip_rule_cname(struct dns_request *request)
 {
-	while (request->ip_rule_cname_timed_out == 0 &&
-		   request->ip_rule_cname_started_count < request->ip_rule_cname_original_count) {
-		int i = request->ip_rule_cname_started_count++;
-		const char *target = request->ip_rule_cname_originals[i].target;
-		int j = 0;
-		for (; j < i; j++) {
+	for (;;) {
+		int i = 0;
+		const char *target = NULL;
+		int duplicate = 0;
+
+		pthread_mutex_lock(&request->ip_map_lock);
+		if (request->ip_rule_cname_timed_out ||
+			request->ip_rule_cname_started_count >= request->ip_rule_cname_original_count) {
+			pthread_mutex_unlock(&request->ip_map_lock);
+			break;
+		}
+		i = request->ip_rule_cname_started_count++;
+		target = request->ip_rule_cname_originals[i].target;
+		for (int j = 0; j < i; j++) {
 			if (strcasecmp(request->ip_rule_cname_originals[j].target, target) == 0) {
+				duplicate = 1;
 				break;
 			}
 		}
-		if (j < i) {
+		pthread_mutex_unlock(&request->ip_map_lock);
+
+		if (duplicate) {
 			continue;
 		}
 
@@ -131,7 +149,18 @@ void _dns_server_process_ip_rule_cname(struct dns_request *request)
 			continue;
 		}
 		child_request->no_ip_rule_cname = 1;
+		pthread_mutex_lock(&request->ip_map_lock);
+		if (request->ip_rule_cname_timed_out) {
+			pthread_mutex_unlock(&request->ip_map_lock);
+			request->child_request = NULL;
+			child_request->child_callback = NULL;
+			child_request->parent_request = NULL;
+			_dns_server_request_release(child_request);
+			_dns_server_request_release(request);
+			break;
+		}
 		atomic_inc(&request->ip_rule_cname_wait);
+		pthread_mutex_unlock(&request->ip_map_lock);
 		_dns_server_request_wait_inc(request);
 		if (_dns_server_do_query(child_request, 0) == 0) {
 			_dns_server_request_release_complete(child_request, 0);
@@ -142,8 +171,8 @@ void _dns_server_process_ip_rule_cname(struct dns_request *request)
 		child_request->child_callback = NULL;
 		child_request->parent_request = NULL;
 		_dns_server_request_release(child_request);
-		_dns_server_request_release(request);
 		_dns_server_finish_ip_rule_cname(request);
+		_dns_server_request_release(request);
 	}
 }
 
@@ -160,11 +189,20 @@ void _dns_server_ip_rule_cname_query_end(struct dns_request *request)
 	_dns_server_finish_ip_rule_cname(request);
 }
 
-/* Called without locks; the timeout handler re-checks under the request's IP map lock. */
+/* Check deadline and timeout flags under request->ip_map_lock (lock order: request_list_lock -> ip_map_lock). */
 int _dns_server_ip_rule_cname_due(struct dns_request *request, unsigned long now)
 {
-	return request->prefetch == 0 && request->ip_rule_cname_deadline != 0 && now >= request->ip_rule_cname_deadline &&
-		   atomic_read(&request->ip_rule_cname_wait) > 0 && request->ip_rule_cname_timed_out == 0;
+	int due = 0;
+
+	if (request->prefetch != 0) {
+		return 0;
+	}
+
+	pthread_mutex_lock(&request->ip_map_lock);
+	due = request->ip_rule_cname_deadline != 0 && now >= request->ip_rule_cname_deadline &&
+		  atomic_read(&request->ip_rule_cname_wait) > 0 && request->ip_rule_cname_timed_out == 0;
+	pthread_mutex_unlock(&request->ip_map_lock);
+	return due;
 }
 
 /* Some targets have not finished in time: answer now with the originals and the targets
@@ -183,6 +221,8 @@ void _dns_server_ip_rule_cname_timeout(struct dns_request *request)
 		request->ip_ttl = DNS_SERVER_IP_RULE_CNAME_TIMEOUT_TTL;
 	}
 	request->no_cache = 1;
+	rule_trace_add(request, "ip-rule", "cname-timeout", 1,
+				   "ip-rules cname target lookup timed out, TTL capped");
 	pthread_mutex_unlock(&request->ip_map_lock);
 
 	_dns_server_request_complete_with_all_IPs(request, 1);
@@ -259,14 +299,21 @@ int _dns_server_process_cname_pre(struct dns_request *request)
 	}
 
 	request->skip_domain_rule = 0;
-	/* copy child rules */
+	/* Move old rule references to local domain_rule so lookup gets fresh refs. */
 	memcpy(&domain_rule, &request->domain_rule, sizeof(domain_rule));
 	memset(&request->domain_rule, 0, sizeof(request->domain_rule));
 	_dns_server_get_domain_rule_by_domain(request, cname->cname, 0);
-	if (request->domain_rule.match_error)
+	if (request->domain_rule.match_error) {
+		_dns_server_domain_rule_release(&domain_rule);
 		return -1;
+	}
+	if (request->domain_rule.rules[DOMAIN_RULE_CNAME] != NULL) {
+		_dns_rule_put(request->domain_rule.rules[DOMAIN_RULE_CNAME]);
+	}
 	request->domain_rule.rules[DOMAIN_RULE_CNAME] = domain_rule.rules[DOMAIN_RULE_CNAME];
 	request->domain_rule.is_sub_rule[DOMAIN_RULE_CNAME] = domain_rule.is_sub_rule[DOMAIN_RULE_CNAME];
+	domain_rule.rules[DOMAIN_RULE_CNAME] = NULL;
+	_dns_server_domain_rule_release(&domain_rule);
 
 	request->no_select_possible_ip = 1;
 	safe_strncpy(request->cname, cname->cname, sizeof(request->cname));
@@ -353,7 +400,10 @@ int _dns_server_process_cname(struct dns_request *request)
 			if (_dns_server_get_dns_rule(parent, DOMAIN_RULE_CNAME) == child_cname &&
 				(parent == request || (_dns_server_cname_is_subdomain(request->domain, parent->domain) &&
 									   _dns_server_cname_is_subdomain(child_request->domain, parent->domain)))) {
-				child_request->domain_rule.rules[DOMAIN_RULE_CNAME] = NULL;
+				if (child_request->domain_rule.rules[DOMAIN_RULE_CNAME] != NULL) {
+					_dns_rule_put(child_request->domain_rule.rules[DOMAIN_RULE_CNAME]);
+					child_request->domain_rule.rules[DOMAIN_RULE_CNAME] = NULL;
+				}
 				child_request->has_cname_loop = 1;
 				break;
 			}

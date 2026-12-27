@@ -496,12 +496,17 @@ void rule_trace_match_summary(struct dns_request *request)
 					continue;
 				}
 
-				pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%s%s", found ? "," : " ",
-								_rule_trace_flag_actions[k].name);
+				int n = snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%s%s", found ? "," : " ",
+								 _rule_trace_flag_actions[k].name);
 				found++;
-				if (pos >= (int)sizeof(detail) - 1) {
+				if (n < 0 || n >= (int)sizeof(detail) - pos) {
+					pos = (int)sizeof(detail) - 1;
 					break;
 				}
+				pos += n;
+			}
+			if (pos >= (int)sizeof(detail) - 1) {
+				break;
 			}
 			continue;
 		}
@@ -511,11 +516,13 @@ void rule_trace_match_summary(struct dns_request *request)
 			continue;
 		}
 
-		pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%s%s", found ? "," : " ", name);
+		int n = snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%s%s", found ? "," : " ", name);
 		found++;
-		if (pos >= (int)sizeof(detail) - 1) {
+		if (n < 0 || n >= (int)sizeof(detail) - pos) {
+			pos = (int)sizeof(detail) - 1;
 			break;
 		}
+		pos += n;
 	}
 
 	if (found == 0) {

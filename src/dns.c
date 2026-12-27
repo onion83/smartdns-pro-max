@@ -1218,6 +1218,33 @@ int dns_get_OPT_TCP_KEEPALIVE(struct dns_rrs *rrs, unsigned short *timeout)
 	return 0;
 }
 
+int dns_del_OPT_TCP_KEEPALIVE(struct dns_packet *packet)
+{
+	struct dns_rrs *prev = NULL;
+	unsigned short cur = packet->optional;
+	int removed = 0;
+
+	while (cur != DNS_RR_END) {
+		struct dns_rrs *rrs = (struct dns_rrs *)(packet->data + cur);
+		unsigned short next = rrs->next;
+
+		if (rrs->type == (dns_type_t)DNS_OPT_T_TCP_KEEPALIVE) {
+			if (prev == NULL) {
+				packet->optional = next;
+			} else {
+				prev->next = next;
+			}
+			packet->optcount--;
+			removed++;
+		} else {
+			prev = rrs;
+		}
+		cur = next;
+	}
+
+	return removed;
+}
+
 int dns_add_SRV(struct dns_packet *packet, dns_rr_type type, const char *domain, int ttl, int priority, int weight,
 				int port, const char *target)
 {

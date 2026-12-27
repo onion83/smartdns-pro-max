@@ -521,12 +521,10 @@ static SMARTDNS_OPS: smartdns_c::smartdns_operations = smartdns_c::smartdns_oper
 extern "C" fn dns_request_complete(request: *mut smartdns_c::dns_request) {
     unsafe {
         let plugin_addr = std::ptr::addr_of_mut!(PLUGIN);
-        let ops = (*plugin_addr).ops.as_ref();
-        if let None = ops {
+        let Some(ops) = (*plugin_addr).ops.as_ref() else {
             return;
-        }
+        };
 
-        let ops = ops.unwrap();
         let req = DnsRequest_C::new(request);
         ops.server_query_complete(Box::new(req));
     }
@@ -540,18 +538,18 @@ extern "C" fn dns_server_log(
 ) {
     unsafe {
         let plugin_addr = std::ptr::addr_of_mut!(PLUGIN);
-        let ops = (*plugin_addr).ops.as_ref();
-        if let None = ops {
+        let Some(ops) = (*plugin_addr).ops.as_ref() else {
             return;
-        }
+        };
 
         let raw_msg = std::slice::from_raw_parts(msg as *const u8, msg_len as usize + 1);
         let msg = std::ffi::CStr::from_bytes_with_nul_unchecked(raw_msg)
             .to_string_lossy()
             .into_owned();
-        let level = LogLevel::try_from(level as u32).unwrap();
+        let Ok(level) = LogLevel::try_from(level as u32) else {
+            return;
+        };
 
-        let ops = ops.unwrap();
         ops.server_log(level, msg.as_str(), msg_len as i32);
     }
 }
@@ -560,17 +558,15 @@ extern "C" fn dns_server_log(
 extern "C" fn dns_server_audit_log(msg: *const c_char, msg_len: i32) {
     unsafe {
         let plugin_addr = std::ptr::addr_of_mut!(PLUGIN);
-        let ops = (*plugin_addr).ops.as_ref();
-        if let None = ops {
+        let Some(ops) = (*plugin_addr).ops.as_ref() else {
             return;
-        }
+        };
 
         let raw_msg = std::slice::from_raw_parts(msg as *const u8, msg_len as usize + 1);
         let msg = std::ffi::CStr::from_bytes_with_nul_unchecked(raw_msg)
             .to_string_lossy()
             .into_owned();
 
-        let ops = ops.unwrap();
         ops.server_audit_log(msg.as_str(), msg_len as i32);
     }
 }
@@ -719,7 +715,7 @@ impl DnsRequest for DnsRequest_C {
             }
 
             let mac = std::slice::from_raw_parts(_mac_ptr, 6);
-            return mac.try_into().unwrap();
+            mac.try_into().unwrap_or([0u8; 6])
         }
     }
 

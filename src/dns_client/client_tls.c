@@ -1134,6 +1134,10 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 		unsigned int alpn_len = 0;
 		/* alpn_selected and status are read by query senders on other threads */
 		pthread_mutex_lock(&server_info->lock);
+		if (server_info->ssl == NULL) {
+			pthread_mutex_unlock(&server_info->lock);
+			goto errout;
+		}
 		SSL_get0_alpn_selected(server_info->ssl, &alpn_data, &alpn_len);
 		if (alpn_data && alpn_len > 0 && alpn_len < sizeof(server_info->alpn_selected)) {
 			memcpy(server_info->alpn_selected, alpn_data, alpn_len);

@@ -1269,6 +1269,42 @@ void dns_cache_destroy(void)
 	hash_table_free(dns_cache_head.cache_hash, free);
 }
 
+static void _dns_cache_format_value(struct dns_cache *dns_cache, char *value, size_t value_size)
+{
+	struct dns_cache_data *cache_data = dns_cache->cache_data;
+	struct dns_server_query_result qr;
+
+	if (value == NULL || value_size == 0) {
+		return;
+	}
+	value[0] = '\0';
+
+	if (cache_data == NULL || cache_data->head.magic != MAGIC_CACHE_DATA || cache_data->head.size <= 0 ||
+		cache_data->head.size > DNS_IN_PACKSIZE) {
+		return;
+	}
+
+	memset(&qr, 0, sizeof(qr));
+	dns_conf_parse_response(cache_data->data, (int)cache_data->head.size, dns_cache->info.qtype, &qr);
+	if (qr.ips[0] != '\0') {
+		if (qr.cname[0] != '\0') {
+			snprintf(value, value_size, "%s (CNAME: %s)", qr.ips, qr.cname);
+		} else {
+			snprintf(value, value_size, "%s", qr.ips);
+		}
+	} else if (qr.rdata[0] != '\0') {
+		snprintf(value, value_size, "%s", qr.rdata);
+	} else if (qr.cname[0] != '\0') {
+		snprintf(value, value_size, "%s", qr.cname);
+	} else if (qr.rcode == DNS_RC_NXDOMAIN) {
+		snprintf(value, value_size, "NXDOMAIN");
+	} else if (qr.rcode == DNS_RC_NOERROR) {
+		snprintf(value, value_size, "NODATA");
+	} else if (qr.rcode > 0) {
+		snprintf(value, value_size, "RCODE %d", qr.rcode);
+	}
+}
+
 int dns_cache_foreach(dns_cache_foreach_cb cb, void *userdata)
 {
 	struct dns_cache *dns_cache = NULL;
@@ -1287,6 +1323,35 @@ int dns_cache_foreach(dns_cache_foreach_cb cb, void *userdata)
 		dns_cache_get(dns_cache);
 		int remaining_ttl = dns_cache_get_ttl(dns_cache);
 		cb(dns_cache->info.domain, dns_cache->info.qtype, remaining_ttl, dns_cache->info.insert_time, userdata);
+		dns_cache_release(dns_cache);
+		count++;
+	}
+	pthread_mutex_unlock(&dns_cache_head.lock);
+
+	return count;
+}
+
+int dns_cache_foreach_with_value(dns_cache_foreach_value_cb cb, void *userdata)
+{
+	struct dns_cache *dns_cache = NULL;
+	int count = 0;
+	char value[512];
+
+	if (!is_cache_init) {
+		return -1;
+	}
+
+	if (cb == NULL) {
+		return -1;
+	}
+
+	pthread_mutex_lock(&dns_cache_head.lock);
+	list_for_each_entry(dns_cache, &dns_cache_head.cache_list, list) {
+		dns_cache_get(dns_cache);
+		int remaining_ttl = dns_cache_get_ttl(dns_cache);
+		_dns_cache_format_value(dns_cache, value, sizeof(value));
+		cb(dns_cache->info.domain, dns_cache->info.qtype, remaining_ttl, dns_cache->info.insert_time, value,
+		   userdata);
 		dns_cache_release(dns_cache);
 		count++;
 	}

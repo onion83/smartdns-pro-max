@@ -155,7 +155,19 @@ struct dns_server_info {
 	 */
 	int process_depth;
 	int close_deferred;
+	/*
+	 * Connection lifecycle generation, protected by server_info->lock.
+	 * It is incremented once when a connection is successfully established
+	 * (_dns_client_create_socket()) and once when the still-held connection
+	 * resources are actually torn down (_dns_client_close_socket_ext_gen()).
+	 * A deferred close registration, a generation mismatch and a duplicate
+	 * close do NOT increment it. Event handlers snapshot conn_gen on entry
+	 * and re-check it after running query callbacks, so a close/reconnect
+	 * performed by a callback invalidates the stale snapshot and stops the
+	 * old event from touching the (possibly new) connection state.
+	 */
 	uint64_t conn_gen;
+	/* Generation the deferred close request targets; executed at outermost guard exit. */
 	uint64_t close_deferred_gen;
 };
 

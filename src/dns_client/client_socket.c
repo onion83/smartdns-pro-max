@@ -146,8 +146,8 @@ static struct http2_ctx *_dns_client_close_http2_streams(struct dns_server_info 
 	return http2_ctx;
 }
 
-static void _dns_client_close_socket_ext_gen(struct dns_server_info *server_info, int no_del_conn_list, int check_gen,
-											 uint64_t expected_gen)
+static int _dns_client_close_socket_ext_gen(struct dns_server_info *server_info, int no_del_conn_list, int check_gen,
+											uint64_t expected_gen)
 {
 	dns_server_status server_status = DNS_SERVER_STATUS_DISCONNECTED;
 	struct http2_ctx *closed_http2_ctx = NULL;
@@ -156,7 +156,7 @@ static void _dns_client_close_socket_ext_gen(struct dns_server_info *server_info
 	pthread_mutex_lock(&server_info->lock);
 	if (check_gen && server_info->conn_gen != expected_gen) {
 		pthread_mutex_unlock(&server_info->lock);
-		return;
+		return 0;
 	}
 	if (server_info->process_depth > 0) {
 		/*
@@ -170,7 +170,7 @@ static void _dns_client_close_socket_ext_gen(struct dns_server_info *server_info
 		server_info->close_deferred = 1;
 		server_info->close_deferred_gen = server_info->conn_gen;
 		pthread_mutex_unlock(&server_info->lock);
-		return;
+		return 0;
 	}
 	pthread_mutex_unlock(&server_info->lock);
 
@@ -183,7 +183,7 @@ again:
 	if (check_gen && server_info->conn_gen != expected_gen) {
 		pthread_mutex_unlock(&server_info->lock);
 		http2_ctx_put(closed_http2_ctx);
-		return;
+		return 0;
 	}
 	if (server_info->process_depth > 0) {
 		/* The poll loop was entered meanwhile, let it finish the close. */
@@ -191,7 +191,7 @@ again:
 		server_info->close_deferred_gen = server_info->conn_gen;
 		pthread_mutex_unlock(&server_info->lock);
 		http2_ctx_put(closed_http2_ctx);
-		return;
+		return 0;
 	}
 
 	if (server_info->http2_ctx != NULL && server_info->http2_ctx != closed_http2_ctx) {
@@ -201,6 +201,55 @@ again:
 		closed_http2_ctx = NULL;
 		goto again;
 	}
+
+	if (server_info->fd <= 0 && server_info->ssl == NULL && server_info->http2_ctx == NULL) {
+		/*
+		 * Already disconnected: do not bump conn_gen and return 0 (no live
+		 * resource torn down). Ordinary close (no_del_conn_list == 0) still
+		 * drains any pending streams left behind by a previous close.
+		 */
+		if (!no_del_conn_list) {
+			if (server_info->type == DNS_SERVER_HTTPS) {
+				struct dns_conn_stream *conn_stream = NULL;
+				struct dns_conn_stream *tmp = NULL;
+				list_splice_init(&server_info->conn_stream_list, &server_info->http2_pending_stream_list);
+				list_for_each_entry_safe(conn_stream, tmp, &server_info->http2_pending_stream_list, server_list)
+				{
+					conn_stream->server_info = NULL;
+					list_del_init(&conn_stream->server_list);
+					_dns_client_conn_stream_put(conn_stream);
+				}
+			} else if (server_info->type == DNS_SERVER_QUIC || server_info->type == DNS_SERVER_HTTP3) {
+				struct dns_conn_stream *conn_stream = NULL;
+				struct dns_conn_stream *tmp = NULL;
+				list_for_each_entry_safe(conn_stream, tmp, &server_info->conn_stream_list, server_list)
+				{
+					if (conn_stream->quic_stream) {
+#if defined(OSSL_QUIC1_VERSION) && !defined(OPENSSL_NO_QUIC)
+						SSL_stream_reset(conn_stream->quic_stream, NULL, 0);
+#endif
+						SSL_free(conn_stream->quic_stream);
+						conn_stream->quic_stream = NULL;
+					}
+					conn_stream->server_info = NULL;
+					list_del_init(&conn_stream->server_list);
+					_dns_client_conn_stream_put(conn_stream);
+				}
+			}
+		}
+		pthread_mutex_unlock(&server_info->lock);
+		http2_ctx_put(closed_http2_ctx);
+		return 0;
+	}
+
+	/*
+	 * This call is actually tearing down the still-held connection resources.
+	 * Bump the lifecycle generation once under the lock so snapshots taken
+	 * before the close stop matching. Deferred registration, generation
+	 * mismatch and duplicate close (the early returns above) do not bump it.
+	 */
+	server_info->conn_gen++;
+
 	server_status = server_info->status;
 	server_info->status = DNS_SERVER_STATUS_DISCONNECTED;
 
@@ -287,6 +336,8 @@ again:
 
 	http2_ctx_put(http2_ctx_to_put);
 	http2_ctx_put(closed_http2_ctx);
+
+	return 1;
 }
 
 void _dns_client_close_socket_ext(struct dns_server_info *server_info, int no_del_conn_list)
@@ -294,14 +345,14 @@ void _dns_client_close_socket_ext(struct dns_server_info *server_info, int no_de
 	_dns_client_close_socket_ext_gen(server_info, no_del_conn_list, 0, 0);
 }
 
-void _dns_client_close_socket_ext_if_gen(struct dns_server_info *server_info, int no_del_conn_list, uint64_t expected_gen)
+int _dns_client_close_socket_ext_if_gen(struct dns_server_info *server_info, int no_del_conn_list, uint64_t expected_gen)
 {
-	_dns_client_close_socket_ext_gen(server_info, no_del_conn_list, 1, expected_gen);
+	return _dns_client_close_socket_ext_gen(server_info, no_del_conn_list, 1, expected_gen);
 }
 
-void _dns_client_close_socket_if_gen(struct dns_server_info *server_info, uint64_t expected_gen)
+int _dns_client_close_socket_if_gen(struct dns_server_info *server_info, uint64_t expected_gen)
 {
-	_dns_client_close_socket_ext_gen(server_info, 0, 1, expected_gen);
+	return _dns_client_close_socket_ext_gen(server_info, 0, 1, expected_gen);
 }
 
 void _dns_client_close_socket(struct dns_server_info *server_info)
@@ -450,6 +501,15 @@ int _dns_client_send_data_to_buffer(struct dns_server_info *server_info, void *p
 {
 	struct epoll_event event;
 
+	/*
+	 * Validate the fd before appending: on a disconnected socket we must not
+	 * leave stray bytes in send_buff that would pollute the next connection.
+	 */
+	if (server_info->fd <= 0) {
+		errno = ECONNRESET;
+		return -1;
+	}
+
 	if (DNS_TCP_BUFFER - server_info->send_buff.len < len) {
 		errno = ENOMEM;
 		return -1;
@@ -457,11 +517,6 @@ int _dns_client_send_data_to_buffer(struct dns_server_info *server_info, void *p
 
 	memcpy(server_info->send_buff.data + server_info->send_buff.len, packet, len);
 	server_info->send_buff.len += len;
-
-	if (server_info->fd <= 0) {
-		errno = ECONNRESET;
-		return -1;
-	}
 
 	memset(&event, 0, sizeof(event));
 	event.events = EPOLLIN | EPOLLOUT;

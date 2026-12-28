@@ -645,9 +645,10 @@ int _dns_client_process_quic(struct dns_server_info *server_info, struct epoll_e
 		pthread_mutex_unlock(&server_info->lock);
 		if (quic_shutdown) {
 			int ret = 0;
-			_dns_client_close_socket_ext_if_gen(server_info, 1, quic_gen);
+			int closed = _dns_client_close_socket_ext_if_gen(server_info, 1, quic_gen);
 			pthread_mutex_lock(&server_info->lock);
-			if (server_info->conn_gen == quic_gen) {
+			if (closed && server_info->conn_gen == quic_gen + 1 && server_info->fd <= 0 &&
+				!atomic_read(&server_info->retired)) {
 				server_info->recv_buff.len = 0;
 				if (!list_empty(&server_info->conn_stream_list)) {
 					/* still remain request data, reconnect and send*/

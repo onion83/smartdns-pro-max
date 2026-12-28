@@ -339,6 +339,11 @@ int _dns_client_process_tcp(struct dns_server_info *server_info, struct epoll_ev
 	uint64_t entered_gen = 0;
 
 	pthread_mutex_lock(&server_info->lock);
+	if (server_info->fd <= 0) {
+		/* Already disconnected: nothing to process for this stale event. */
+		pthread_mutex_unlock(&server_info->lock);
+		return 0;
+	}
 	entered_gen = server_info->conn_gen;
 	pthread_mutex_unlock(&server_info->lock);
 
@@ -368,6 +373,7 @@ int _dns_client_process_tcp(struct dns_server_info *server_info, struct epoll_ev
 
 		/* peer server close */
 		if (len == 0) {
+			int closed = 0;
 			pthread_mutex_lock(&client.server_list_lock);
 			pthread_mutex_lock(&server_info->lock);
 			if (server_info->conn_gen != entered_gen) {
@@ -376,9 +382,10 @@ int _dns_client_process_tcp(struct dns_server_info *server_info, struct epoll_ev
 				return 0;
 			}
 			pthread_mutex_unlock(&server_info->lock);
-			_dns_client_close_socket_if_gen(server_info, entered_gen);
+			closed = _dns_client_close_socket_if_gen(server_info, entered_gen);
 			pthread_mutex_lock(&server_info->lock);
-			if (server_info->conn_gen == entered_gen) {
+			if (closed && server_info->conn_gen == entered_gen + 1 && server_info->fd <= 0 &&
+				!atomic_read(&server_info->retired)) {
 				server_info->recv_buff.len = 0;
 				if (server_info->send_buff.len > 0) {
 					/* still remain request data, reconnect and send*/
@@ -505,6 +512,7 @@ errout:
 int _dns_client_send_tcp(struct dns_server_info *server_info, void *packet, unsigned short len)
 {
 	int send_len = 0;
+	int ret = -1;
 	unsigned char inpacket_data[DNS_IN_PACKSIZE];
 	unsigned char *inpacket = inpacket_data;
 
@@ -520,28 +528,40 @@ int _dns_client_send_tcp(struct dns_server_info *server_info, void *packet, unsi
 	memcpy(inpacket + 2, packet, len);
 	len += 2;
 
-	if (server_info->status != DNS_SERVER_STATUS_CONNECTED) {
-		return _dns_client_send_data_to_buffer(server_info, inpacket, len);
+	/* Hold the lock across the state check, send and enqueue, matching DoT / HTTP/1.1. */
+	pthread_mutex_lock(&server_info->lock);
+	if (server_info->fd <= 0) {
+		pthread_mutex_unlock(&server_info->lock);
+		errno = ECONNRESET;
+		return -1;
 	}
 
-	if (server_info->fd <= 0) {
-		return -1;
+	if (server_info->status != DNS_SERVER_STATUS_CONNECTED) {
+		ret = _dns_client_send_data_to_buffer(server_info, inpacket, len);
+		pthread_mutex_unlock(&server_info->lock);
+		return ret;
 	}
 
 	send_len = send(server_info->fd, inpacket, len, MSG_NOSIGNAL);
 	if (send_len < 0) {
 		if (errno == EAGAIN) {
 			/* save data to buffer, and retry when EPOLLOUT is available */
-			return _dns_client_send_data_to_buffer(server_info, inpacket, len);
+			ret = _dns_client_send_data_to_buffer(server_info, inpacket, len);
+			pthread_mutex_unlock(&server_info->lock);
+			return ret;
 		} else if (errno == EPIPE) {
 			_dns_client_shutdown_socket(server_info);
 		}
+		pthread_mutex_unlock(&server_info->lock);
 		return -1;
 	} else if (send_len < len) {
 		/* save remain data to buffer, and retry when EPOLLOUT is available */
-		return _dns_client_send_data_to_buffer(server_info, inpacket + send_len, len - send_len);
+		ret = _dns_client_send_data_to_buffer(server_info, inpacket + send_len, len - send_len);
+		pthread_mutex_unlock(&server_info->lock);
+		return ret;
 	}
 
+	pthread_mutex_unlock(&server_info->lock);
 	return 0;
 }
 

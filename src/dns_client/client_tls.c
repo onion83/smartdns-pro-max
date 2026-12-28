@@ -1102,13 +1102,13 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 	int is_h2 = 0;
 
 	pthread_mutex_lock(&server_info->lock);
+	if (server_info->fd <= 0 || server_info->ssl == NULL) {
+		/* Already disconnected: do not enter errout carrying a stale generation. */
+		pthread_mutex_unlock(&server_info->lock);
+		return 0;
+	}
 	entered_gen = server_info->conn_gen;
 	status = server_info->status;
-	if (unlikely(server_info->ssl == NULL)) {
-		pthread_mutex_unlock(&server_info->lock);
-		tlog(TLOG_ERROR, "ssl is invalid, server %s", server_info->ip);
-		goto errout;
-	}
 	pthread_mutex_unlock(&server_info->lock);
 
 	if (status == DNS_SERVER_STATUS_CONNECTING) {
@@ -1226,6 +1226,7 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 	if (is_h2) {
 		ret = _dns_client_process_http2(server_info, event, now);
 		if (ret > 0) {
+			int closed = 0;
 			pthread_mutex_lock(&client.server_list_lock);
 			pthread_mutex_lock(&server_info->lock);
 			if (server_info->conn_gen != entered_gen) {
@@ -1234,14 +1235,26 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 				return 0;
 			}
 			pthread_mutex_unlock(&server_info->lock);
-			_dns_client_close_socket_ext_if_gen(server_info, 1, entered_gen);
-			ret = atomic_read(&server_info->retired) ? -1 : _dns_client_create_socket(server_info);
-			if (ret < 0) {
-				pthread_mutex_lock(&server_info->lock);
-				server_info->recv_buff.len = 0;
-				server_info->send_buff.len = 0;
+			closed = _dns_client_close_socket_ext_if_gen(server_info, 1, entered_gen);
+			pthread_mutex_lock(&server_info->lock);
+			if (closed && server_info->conn_gen == entered_gen + 1) {
 				pthread_mutex_unlock(&server_info->lock);
-				_dns_client_close_socket(server_info);
+				ret = atomic_read(&server_info->retired) ? -1 : _dns_client_create_socket(server_info);
+				if (ret < 0) {
+					/* Only clear buffers / pending streams while still at the disconnected generation. */
+					pthread_mutex_lock(&server_info->lock);
+					if (server_info->conn_gen == entered_gen + 1) {
+						server_info->recv_buff.len = 0;
+						server_info->send_buff.len = 0;
+						pthread_mutex_unlock(&server_info->lock);
+						_dns_client_close_socket_if_gen(server_info, entered_gen + 1);
+					} else {
+						pthread_mutex_unlock(&server_info->lock);
+					}
+				}
+			} else {
+				pthread_mutex_unlock(&server_info->lock);
+				ret = 0;
 			}
 			pthread_mutex_unlock(&client.server_list_lock);
 			return ret < 0 ? -1 : 0;

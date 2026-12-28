@@ -1131,18 +1131,50 @@ impl Plugin {
 }
 
 #[derive(Serialize)]
-pub struct CachedDomainInfo { pub id: u64, pub domain: String, pub qtype: u16, pub cached_time: i64, pub ttl_remaining: i32 }
+pub struct CachedDomainInfo {
+    pub id: u64,
+    pub domain: String,
+    pub qtype: u16,
+    pub cached_time: i64,
+    pub ttl_remaining: i32,
+    pub value: String,
+}
 
-extern "C" fn cache_foreach_cb(domain: *const c_char, qtype: u16, ttl_remaining: i32, insert_time: i64, userdata: *mut c_void) {
+extern "C" fn cache_foreach_value_cb(
+    domain: *const c_char,
+    qtype: u16,
+    ttl_remaining: i32,
+    insert_time: i64,
+    value: *const c_char,
+    userdata: *mut c_void,
+) {
+    if domain.is_null() || userdata.is_null() {
+        return;
+    }
     let domains = unsafe { &mut *(userdata as *mut Vec<CachedDomainInfo>) };
     let domain_str = unsafe { CStr::from_ptr(domain).to_string_lossy().into_owned() };
-    domains.push(CachedDomainInfo { id: 0, domain: domain_str, qtype, cached_time: insert_time, ttl_remaining });
+    let value_str = if value.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(value).to_string_lossy().into_owned() }
+    };
+    domains.push(CachedDomainInfo {
+        id: 0,
+        domain: domain_str,
+        qtype,
+        cached_time: insert_time,
+        ttl_remaining,
+        value: value_str,
+    });
 }
 
 pub fn get_cached_domains() -> Vec<CachedDomainInfo> {
     let mut domains: Vec<CachedDomainInfo> = Vec::new();
     unsafe {
-        let count = smartdns_c::dns_cache_foreach(Some(cache_foreach_cb), &mut domains as *mut _ as *mut c_void);
+        let count = smartdns_c::dns_cache_foreach_with_value(
+            Some(cache_foreach_value_cb),
+            &mut domains as *mut _ as *mut c_void,
+        );
         if count < 0 {
             return Vec::new();
         }

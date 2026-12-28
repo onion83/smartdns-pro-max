@@ -37,11 +37,20 @@ int _dns_client_create_socket(struct dns_server_info *server_info);
 
 void _dns_client_close_socket(struct dns_server_info *server_info);
 
-void _dns_client_close_socket_if_gen(struct dns_server_info *server_info, uint64_t expected_gen);
+/*
+ * Close the connection only while server_info->conn_gen still equals
+ * expected_gen. Returns non-zero when this call actually tore down the
+ * still-held connection resources (conn_gen is incremented once under
+ * server_info->lock); returns 0 when the close was deferred by the process
+ * guard, the generation no longer matches, or the connection was already
+ * closed (duplicate close).
+ */
+int _dns_client_close_socket_if_gen(struct dns_server_info *server_info, uint64_t expected_gen);
 
 void _dns_client_close_socket_ext(struct dns_server_info *server_info, int no_del_conn_list);
 
-void _dns_client_close_socket_ext_if_gen(struct dns_server_info *server_info, int no_del_conn_list, uint64_t expected_gen);
+/* Same return semantics as _dns_client_close_socket_if_gen(). */
+int _dns_client_close_socket_ext_if_gen(struct dns_server_info *server_info, int no_del_conn_list, uint64_t expected_gen);
 
 void _dns_client_shutdown_socket(struct dns_server_info *server_info);
 

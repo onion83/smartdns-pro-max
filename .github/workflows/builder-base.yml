@@ -33,7 +33,7 @@ on:
       force_rebuild:
         description: Force rebuild with --pull --no-cache even if hash tag exists
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read

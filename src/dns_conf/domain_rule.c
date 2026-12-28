@@ -22,6 +22,7 @@
 #include "cname.h"
 #include "dns_conf_group.h"
 #include "geosite.h"
+#include "group.h"
 #include "https_record.h"
 #include "ipset.h"
 #include "nameserver.h"
@@ -1424,13 +1425,14 @@ int _config_domain_rules(void *data, int argc, char *argv[])
 		}
 	}
 
-	for (int i = 2; i < argc - 1; i++) {
-		if (strncmp(argv[i], "-g", sizeof("-g")) == 0 || strncmp(argv[i], "--group", sizeof("--group")) == 0 ||
-			strncmp(argv[i], "-group", sizeof("-group")) == 0) {
-			safe_strncpy(group_name, argv[i + 1], DNS_MAX_CONF_CNAME_LEN);
-			group = group_name;
-			break;
-		}
+	int group_found = 0;
+	if (_config_prescan_group_option(argc - 1, argv + 1, "c:a:p:t:n:N:d:A:r:g:h:T:", long_options, group_name,
+									 sizeof(group_name), &group_found) != 0) {
+		tlog(TLOG_ERROR, "invalid group option.");
+		goto errout;
+	}
+	if (group_found) {
+		group = group_name;
 	}
 
 	/* Replay has already pushed the saved group's candidate, including for -g. */

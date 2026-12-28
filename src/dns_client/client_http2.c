@@ -671,21 +671,33 @@ int _dns_client_process_http2(struct dns_server_info *server_info, struct epoll_
 {
 	int ret = -1;
 
-	if (server_info->http2_ctx == NULL) {
-		if (_dns_client_http2_init_ctx(server_info) < 0) {
-			return -1;
-		}
-	}
-
 	/*
-	 * Guard the whole read/write cycle: a query callback invoked from
-	 * _dns_client_http2_process_read() (via _dns_client_recv()) may request
-	 * an immediate retry, which normally closes the socket right away.
-	 * That would free server_info->ssl/http2_ctx and conn_stream_list
-	 * entries this function is still iterating/using. Defer any such close
-	 * until the guard is released below.
+	 * Guard initialization and the whole read/write cycle: a concurrent close
+	 * or a query callback invoked from _dns_client_http2_process_read() may
+	 * otherwise tear down server_info->ssl/http2_ctx and conn_stream_list
+	 * while this function is still using them. Defer any such close until
+	 * the guard is released below.
 	 */
 	_dns_client_process_guard_enter(server_info);
+
+	pthread_mutex_lock(&server_info->lock);
+	if (server_info->ssl == NULL) {
+		pthread_mutex_unlock(&server_info->lock);
+		ret = 0;
+		goto out;
+	}
+	int need_init = (server_info->http2_ctx == NULL);
+	if (need_init && server_info->status != DNS_SERVER_STATUS_CONNECTED) {
+		pthread_mutex_unlock(&server_info->lock);
+		ret = 0;
+		goto out;
+	}
+	pthread_mutex_unlock(&server_info->lock);
+	if (need_init) {
+		if (_dns_client_http2_init_ctx(server_info) < 0) {
+			goto out;
+		}
+	}
 
 	/* Read replies and peer settings before opening more streams. */
 	int read_ret = _dns_client_http2_process_read(server_info);

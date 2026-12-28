@@ -23,6 +23,60 @@
 #include "smartdns/lib/stringutil.h"
 
 #include <getopt.h>
+#include <stdlib.h>
+#include <string.h>
+
+int _config_prescan_group_option(int argc, char *argv[], const char *shortopts, const struct option *long_options,
+								 char *group_buf, size_t group_buf_size, int *found)
+{
+	int opt = 0;
+	int ret = 0;
+	char **argv_copy = NULL;
+	char *shortopts_buf = NULL;
+
+	*found = 0;
+	if (argc <= 1) {
+		return 0;
+	}
+
+	argv_copy = calloc((size_t)argc + 1, sizeof(*argv_copy));
+	if (argv_copy == NULL) {
+		return -1;
+	}
+	size_t short_len = strlen(shortopts);
+	shortopts_buf = malloc(short_len + 2);
+	if (shortopts_buf == NULL) {
+		free(argv_copy);
+		return -1;
+	}
+	shortopts_buf[0] = ':';
+	memcpy(shortopts_buf + 1, shortopts, short_len + 1);
+	memcpy(argv_copy, argv, (size_t)argc * sizeof(*argv_copy));
+
+	conf_getopt_reset();
+	opterr = 0;
+	while ((opt = getopt_long_only(argc, argv_copy, shortopts_buf, long_options, NULL)) != -1) {
+		if (opt == ':' && optopt == 'g') {
+			ret = -1;
+			continue;
+		}
+		if (opt != 'g') {
+			continue;
+		}
+		if (optarg == NULL || optarg[0] == '\0') {
+			ret = -1;
+			continue;
+		}
+		if (!*found) {
+			safe_strncpy(group_buf, optarg, group_buf_size);
+			*found = 1;
+		}
+	}
+	conf_getopt_reset();
+	free(shortopts_buf);
+	free(argv_copy);
+	return ret;
+}
 
 int _config_group_begin(void *data, int argc, char *argv[])
 {
@@ -99,14 +153,17 @@ int _config_group_match(void *data, int argc, char *argv[])
 
 	_config_set_current_group(_config_default_group());
 
-	for (int i = 1; i < argc - 1; i++) {
-		if (strncmp(argv[i], "-g", sizeof("-g")) == 0 || strncmp(argv[i], "--group", sizeof("--group")) == 0 ||
-			strncmp(argv[i], "-group", sizeof("-group")) == 0) {
-			safe_strncpy(group_name_buf, argv[i + 1], DNS_MAX_CONF_CNAME_LEN);
-			group_name = group_name_buf;
-			break;
-		}
+	int group_found = 0;
+	if (_config_prescan_group_option(argc, argv, "g:", long_options, group_name_buf, sizeof(group_name_buf),
+									 &group_found) != 0) {
+		tlog(TLOG_ERROR, "invalid group option.");
+		goto errout;
 	}
+	if (group_found) {
+		group_name = group_name_buf;
+	}
+	optind = 1;
+	optind_last = 1;
 
 	while (1) {
 		opt = getopt_long_only(argc, argv, "g:", long_options, NULL);

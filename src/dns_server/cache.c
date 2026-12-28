@@ -132,7 +132,7 @@ int _dns_server_request_update_cache(struct dns_request *request, int speed, dns
 {
 	int ttl = 0;
 	int ret = -1;
-	int guard = dns_match_cache_begin(request->match_runtime);
+	int guard = dns_match_cache_begin_gen(request->match_runtime, request->rule_gen);
 	if (!guard) goto errout;
 
 	if (qtype != DNS_T_A && qtype != DNS_T_AAAA && qtype != DNS_T_HTTPS) {
@@ -190,7 +190,7 @@ int _dns_cache_packet(struct dns_server_post_context *context)
 {
 	struct dns_request *request = context->request;
 	int ret = -1;
-	int guard = dns_match_cache_begin(request->match_runtime);
+	int guard = dns_match_cache_begin_gen(request->match_runtime, request->rule_gen);
 
 	struct dns_cache_data *cache_packet = dns_cache_new_data_packet(context->inpacket, context->inpacket_len);
 	if (cache_packet == NULL || !guard) {
@@ -259,7 +259,7 @@ int _dns_cache_try_keep_old_cache(struct dns_request *request)
 	cache_key.domain = domain;
 	cache_key.qtype = request->qtype;
 	cache_key.query_flag = request->server_flags;
-    if (!dns_match_cache_begin(request->match_runtime)) return 0;
+    if (!dns_match_cache_begin_gen(request->match_runtime, request->rule_gen)) return 0;
     int result = dns_cache_update_timer(&cache_key, DNS_SERVER_TMOUT_TTL);
     dns_match_cache_end();
     return result;
@@ -311,7 +311,7 @@ int _dns_server_process_cache(struct dns_request *request)
 	const time_t now = time(NULL);
 	int ret = -1;
 
-	if (!dns_match_cache_allowed(request->match_runtime) || request->no_cache || request->has_ecs || _dns_server_has_bind_flag(request, BIND_FLAG_NO_CACHE) == 0) {
+	if (!dns_match_cache_allowed_gen(request->match_runtime, request->rule_gen) || request->no_cache || request->has_ecs || _dns_server_has_bind_flag(request, BIND_FLAG_NO_CACHE) == 0) {
 		goto out;
 	}
 

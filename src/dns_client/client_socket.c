@@ -81,6 +81,11 @@ int _dns_client_create_socket(struct dns_server_info *server_info)
 		ret = -1;
 	}
 
+	if (ret == 0) {
+		server_info->recv_buff.len = 0;
+		server_info->conn_gen++;
+	}
+
 	pthread_mutex_unlock(&server_info->lock);
 
 	return ret;
@@ -141,13 +146,18 @@ static struct http2_ctx *_dns_client_close_http2_streams(struct dns_server_info 
 	return http2_ctx;
 }
 
-void _dns_client_close_socket_ext(struct dns_server_info *server_info, int no_del_conn_list)
+static void _dns_client_close_socket_ext_gen(struct dns_server_info *server_info, int no_del_conn_list, int check_gen,
+											 uint64_t expected_gen)
 {
 	dns_server_status server_status = DNS_SERVER_STATUS_DISCONNECTED;
 	struct http2_ctx *closed_http2_ctx = NULL;
 	struct http2_ctx *http2_ctx_to_put = NULL;
 
 	pthread_mutex_lock(&server_info->lock);
+	if (check_gen && server_info->conn_gen != expected_gen) {
+		pthread_mutex_unlock(&server_info->lock);
+		return;
+	}
 	if (server_info->process_depth > 0) {
 		/*
 		 * Called re-entrantly from inside the HTTP/2 or QUIC poll loop
@@ -158,6 +168,7 @@ void _dns_client_close_socket_ext(struct dns_server_info *server_info, int no_de
 		 * the outer loop exits, see _dns_client_process_guard_leave().
 		 */
 		server_info->close_deferred = 1;
+		server_info->close_deferred_gen = server_info->conn_gen;
 		pthread_mutex_unlock(&server_info->lock);
 		return;
 	}
@@ -169,9 +180,15 @@ again:
 	}
 
 	pthread_mutex_lock(&server_info->lock);
+	if (check_gen && server_info->conn_gen != expected_gen) {
+		pthread_mutex_unlock(&server_info->lock);
+		http2_ctx_put(closed_http2_ctx);
+		return;
+	}
 	if (server_info->process_depth > 0) {
 		/* The poll loop was entered meanwhile, let it finish the close. */
 		server_info->close_deferred = 1;
+		server_info->close_deferred_gen = server_info->conn_gen;
 		pthread_mutex_unlock(&server_info->lock);
 		http2_ctx_put(closed_http2_ctx);
 		return;
@@ -272,14 +289,31 @@ again:
 	http2_ctx_put(closed_http2_ctx);
 }
 
+void _dns_client_close_socket_ext(struct dns_server_info *server_info, int no_del_conn_list)
+{
+	_dns_client_close_socket_ext_gen(server_info, no_del_conn_list, 0, 0);
+}
+
+void _dns_client_close_socket_ext_if_gen(struct dns_server_info *server_info, int no_del_conn_list, uint64_t expected_gen)
+{
+	_dns_client_close_socket_ext_gen(server_info, no_del_conn_list, 1, expected_gen);
+}
+
+void _dns_client_close_socket_if_gen(struct dns_server_info *server_info, uint64_t expected_gen)
+{
+	_dns_client_close_socket_ext_gen(server_info, 0, 1, expected_gen);
+}
+
 void _dns_client_close_socket(struct dns_server_info *server_info)
 {
-	_dns_client_close_socket_ext(server_info, 0);
+	_dns_client_close_socket_ext_gen(server_info, 0, 0, 0);
 }
 
 void _dns_client_shutdown_socket(struct dns_server_info *server_info)
 {
+	pthread_mutex_lock(&server_info->lock);
 	if (server_info->fd <= 0) {
+		pthread_mutex_unlock(&server_info->lock);
 		return;
 	}
 
@@ -287,7 +321,6 @@ void _dns_client_shutdown_socket(struct dns_server_info *server_info)
 	case DNS_SERVER_UDP:
 		server_info->status = DNS_SERVER_STATUS_CONNECTING;
 		atomic_set(&server_info->is_alive, 0);
-		return;
 		break;
 	case DNS_SERVER_TCP:
 		if (server_info->fd > 0) {
@@ -312,6 +345,7 @@ void _dns_client_shutdown_socket(struct dns_server_info *server_info)
 	default:
 		break;
 	}
+	pthread_mutex_unlock(&server_info->lock);
 }
 
 void _dns_client_process_guard_enter(struct dns_server_info *server_info)
@@ -324,6 +358,7 @@ void _dns_client_process_guard_enter(struct dns_server_info *server_info)
 void _dns_client_process_guard_leave(struct dns_server_info *server_info)
 {
 	int need_close = 0;
+	uint64_t close_gen = 0;
 
 	pthread_mutex_lock(&server_info->lock);
 	if (server_info->process_depth > 0) {
@@ -332,12 +367,13 @@ void _dns_client_process_guard_leave(struct dns_server_info *server_info)
 
 	if (server_info->process_depth == 0 && server_info->close_deferred) {
 		server_info->close_deferred = 0;
+		close_gen = server_info->close_deferred_gen;
 		need_close = 1;
 	}
 	pthread_mutex_unlock(&server_info->lock);
 
 	if (need_close) {
-		_dns_client_close_socket(server_info);
+		_dns_client_close_socket_if_gen(server_info, close_gen);
 	}
 }
 

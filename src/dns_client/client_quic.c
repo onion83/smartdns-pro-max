@@ -635,16 +635,24 @@ int _dns_client_process_quic(struct dns_server_info *server_info, struct epoll_e
 		_ssl_do_handevent(server_info);
 
 		/* connection is closed, reconnect */
-		if (SSL_get_shutdown(server_info->ssl) != 0) {
+		int quic_shutdown = 0;
+		uint64_t quic_gen = 0;
+		pthread_mutex_lock(&server_info->lock);
+		quic_gen = server_info->conn_gen;
+		if (server_info->ssl && SSL_get_shutdown(server_info->ssl) != 0) {
+			quic_shutdown = 1;
+		}
+		pthread_mutex_unlock(&server_info->lock);
+		if (quic_shutdown) {
 			int ret = 0;
-			_dns_client_close_socket_ext(server_info, 1);
+			_dns_client_close_socket_ext_if_gen(server_info, 1, quic_gen);
 			pthread_mutex_lock(&server_info->lock);
-			server_info->recv_buff.len = 0;
-			if (!list_empty(&server_info->conn_stream_list)) {
-				/* still remain request data, reconnect and send*/
-				ret = _dns_client_create_socket(server_info);
-			} else {
-				ret = 0;
+			if (server_info->conn_gen == quic_gen) {
+				server_info->recv_buff.len = 0;
+				if (!list_empty(&server_info->conn_stream_list)) {
+					/* still remain request data, reconnect and send*/
+					ret = _dns_client_create_socket(server_info);
+				}
 			}
 			pthread_mutex_unlock(&server_info->lock);
 			tlog(TLOG_DEBUG, "quic server %s:%d peer close", server_info->ip, server_info->port);
@@ -772,11 +780,6 @@ int _dns_client_send_quic_data(struct dns_query_struct *query, struct dns_server
 
 	_dns_client_conn_server_streams_free(server_info, query);
 
-	if (server_info->ssl == NULL) {
-		tlog(TLOG_DEBUG, "ssl is invalid, server %s", server_info->ip);
-		return -1;
-	}
-
 	struct dns_conn_stream *stream = _dns_client_conn_stream_new();
 	if (stream == NULL) {
 		tlog(TLOG_ERROR, "malloc memory failed.");
@@ -784,20 +787,29 @@ int _dns_client_send_quic_data(struct dns_query_struct *query, struct dns_server
 	}
 	stream->type = server_info->type;
 
+	pthread_mutex_lock(&server_info->lock);
+	if (server_info->ssl == NULL) {
+		pthread_mutex_unlock(&server_info->lock);
+		tlog(TLOG_DEBUG, "ssl is invalid, server %s", server_info->ip);
+		ret = -1;
+		goto out;
+	}
 	if (server_info->status != DNS_SERVER_STATUS_CONNECTED) {
 		ret = _dns_client_quic_pending_data(stream, server_info, query, packet, len);
+		pthread_mutex_unlock(&server_info->lock);
 		goto out;
 	}
 
 	/* run quic handevent */
 	_ssl_do_handevent(server_info);
 
-	SSL *quic_stream = SSL_new_stream(server_info->ssl, 0);
+	SSL *quic_stream = server_info->ssl ? SSL_new_stream(server_info->ssl, 0) : NULL;
 	if (quic_stream == NULL) {
 		struct epoll_event event;
 		_dns_client_shutdown_socket(server_info);
 		ret = _dns_client_quic_pending_data(stream, server_info, query, packet, len);
 		if (ret != 0) {
+			pthread_mutex_unlock(&server_info->lock);
 			errno = ECONNRESET;
 			goto out;
 		}
@@ -806,17 +818,18 @@ int _dns_client_send_quic_data(struct dns_query_struct *query, struct dns_server
 		memset(&event, 0, sizeof(event));
 		event.events = EPOLLIN;
 		event.data.ptr = server_info;
-		if (epoll_ctl(client.epoll_fd, EPOLL_CTL_MOD, server_info->fd, &event) != 0) {
+		if (server_info->fd > 0 && epoll_ctl(client.epoll_fd, EPOLL_CTL_MOD, server_info->fd, &event) != 0) {
 			if (errno == ENOENT) {
+				pthread_mutex_unlock(&server_info->lock);
 				goto out;
 			}
 			tlog(TLOG_ERROR, "epoll ctl failed, %s", strerror(errno));
 			ret = -1;
 		}
+		pthread_mutex_unlock(&server_info->lock);
 		goto out;
 	}
 
-	pthread_mutex_lock(&server_info->lock);
 	stream->server_info = server_info;
 	list_add_tail(&stream->server_list, &server_info->conn_stream_list);
 	_dns_client_conn_stream_get(stream);
@@ -826,8 +839,6 @@ int _dns_client_send_quic_data(struct dns_query_struct *query, struct dns_server
 	list_add_tail(&stream->query_list, &query->conn_stream_list);
 	pthread_mutex_unlock(&query->lock);
 	_dns_client_conn_stream_get(stream);
-	pthread_mutex_unlock(&server_info->lock);
-
 	/* bind stream */
 	SSL_set_ex_data(quic_stream, 0, stream);
 	stream->quic_stream = quic_stream;
@@ -837,17 +848,21 @@ int _dns_client_send_quic_data(struct dns_query_struct *query, struct dns_server
 		if (errno == EAGAIN || server_info->ssl == NULL) {
 			/* save data to buffer, and retry when EPOLLOUT is available */
 			ret = _dns_client_quic_pending_data(stream, server_info, query, packet, len);
+			pthread_mutex_unlock(&server_info->lock);
 			goto out;
 		} else if (server_info->ssl && errno != ENOMEM) {
 			_dns_client_shutdown_socket(server_info);
 		}
+		pthread_mutex_unlock(&server_info->lock);
 		ret = -1;
 		goto out;
 	} else if (send_len < len) {
 		/* save remain data to buffer, and retry when EPOLLOUT is available */
 		ret = _dns_client_quic_pending_data(stream, server_info, query, packet + send_len, len - send_len);
+		pthread_mutex_unlock(&server_info->lock);
 		goto out;
 	}
+	pthread_mutex_unlock(&server_info->lock);
 out:
 	if (stream) {
 		_dns_client_conn_stream_put(stream);

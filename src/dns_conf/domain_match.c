@@ -51,7 +51,8 @@ struct dns_match_runtime {
 };
 static pthread_rwlock_t runtime_lock = PTHREAD_RWLOCK_INITIALIZER;
 static struct dns_match_runtime *current;
-static int cache_ready = 1;
+static uint64_t current_policy_gen;
+static unsigned flush_pending;
 static atomic_uint live;
 int dns_match_is_expression(const char *s)
 {
@@ -301,14 +302,20 @@ fail:
 	return -1;
 #endif
 }
-struct dns_match_runtime *dns_match_acquire(void)
+struct dns_match_runtime *dns_match_acquire_gen(uint64_t *policy_gen_out)
 {
 	pthread_rwlock_rdlock(&runtime_lock);
 	struct dns_match_runtime *r = current;
+	if (policy_gen_out)
+		*policy_gen_out = current_policy_gen;
 	if (r)
 		atomic_fetch_add_explicit(&r->refs, 1, memory_order_relaxed);
 	pthread_rwlock_unlock(&runtime_lock);
 	return r;
+}
+struct dns_match_runtime *dns_match_acquire(void)
+{
+	return dns_match_acquire_gen(NULL);
 }
 struct dns_match_runtime *dns_match_retain(struct dns_match_runtime *runtime)
 {
@@ -416,10 +423,40 @@ struct dns_match_runtime *dns_match_prepare(const char *path)
 	api.release(s);
 	return r;
 }
+uint64_t dns_match_policy_gen(void)
+{
+	pthread_rwlock_rdlock(&runtime_lock);
+	uint64_t gen = current_policy_gen;
+	pthread_rwlock_unlock(&runtime_lock);
+	return gen;
+}
+void dns_match_policy_begin_flush(void)
+{
+	pthread_rwlock_wrlock(&runtime_lock);
+	current_policy_gen++;
+	flush_pending++;
+	pthread_rwlock_unlock(&runtime_lock);
+}
+void dns_match_policy_end_flush(void)
+{
+	pthread_rwlock_wrlock(&runtime_lock);
+	if (flush_pending > 0)
+		flush_pending--;
+	pthread_rwlock_unlock(&runtime_lock);
+}
+int dns_match_cache_begin_gen(const struct dns_match_runtime *runtime, uint64_t policy_gen)
+{
+	pthread_rwlock_rdlock(&runtime_lock);
+	if (runtime != current || policy_gen != current_policy_gen || flush_pending > 0) {
+		pthread_rwlock_unlock(&runtime_lock);
+		return 0;
+	}
+	return 1;
+}
 int dns_match_cache_begin(const struct dns_match_runtime *runtime)
 {
 	pthread_rwlock_rdlock(&runtime_lock);
-	if (runtime != current || !cache_ready) {
+	if (runtime != current || flush_pending > 0) {
 		pthread_rwlock_unlock(&runtime_lock);
 		return 0;
 	}
@@ -428,6 +465,13 @@ int dns_match_cache_begin(const struct dns_match_runtime *runtime)
 void dns_match_cache_end(void)
 {
 	pthread_rwlock_unlock(&runtime_lock);
+}
+int dns_match_cache_allowed_gen(const struct dns_match_runtime *runtime, uint64_t policy_gen)
+{
+	int allowed = dns_match_cache_begin_gen(runtime, policy_gen);
+	if (allowed)
+		dns_match_cache_end();
+	return allowed;
 }
 int dns_match_cache_allowed(const struct dns_match_runtime *runtime)
 {
@@ -441,14 +485,17 @@ void dns_match_publish(struct dns_match_runtime *candidate)
 	pthread_rwlock_wrlock(&runtime_lock);
 	struct dns_match_runtime *old = current;
 	current = candidate;
-	cache_ready = candidate == NULL;
+	current_policy_gen++;
+	if (candidate)
+		flush_pending++;
 	pthread_rwlock_unlock(&runtime_lock);
 	if (candidate) {
 		/* While flushing, new requests bypass cache. Old-generation writes
 		 * cannot race this flush: writes hold the short runtime read lock. */
 		dns_cache_flush();
 		pthread_rwlock_wrlock(&runtime_lock);
-		cache_ready = 1;
+		if (flush_pending > 0)
+			flush_pending--;
 		pthread_rwlock_unlock(&runtime_lock);
 	}
 	dns_match_release(old);

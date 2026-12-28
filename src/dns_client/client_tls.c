@@ -107,23 +107,27 @@ static int _ssl_get_error_ext(struct dns_server_info *server, SSL *ssl, int ret)
 	return err;
 }
 
-static int _ssl_get_error(struct dns_server_info *server, int ret)
+static int _ssl_do_handshake_and_error(struct dns_server_info *server, int *ssl_ret, unsigned long *ssl_err,
+									   int *saved_errno)
 {
-	return _ssl_get_error_ext(server, server->ssl, ret);
-}
-
-static int _ssl_do_handshake(struct dns_server_info *server)
-{
-	int err = 0;
+	int ret = 0;
 	pthread_mutex_lock(&server->lock);
 	if (server == NULL || server->ssl == NULL) {
 		pthread_mutex_unlock(&server->lock);
-		return SSL_ERROR_SYSCALL;
+		*ssl_ret = SSL_ERROR_SYSCALL;
+		*ssl_err = 0;
+		*saved_errno = EINVAL;
+		return -1;
 	}
 
-	err = SSL_do_handshake(server->ssl);
+	ret = SSL_do_handshake(server->ssl);
+	if (ret <= 0) {
+		*saved_errno = errno;
+		*ssl_ret = SSL_get_error(server->ssl, ret);
+		*ssl_err = (*ssl_ret != SSL_ERROR_SYSCALL) ? ERR_get_error() : 0;
+	}
 	pthread_mutex_unlock(&server->lock);
-	return err;
+	return ret;
 }
 
 int _ssl_do_handevent(struct dns_server_info *server)
@@ -563,12 +567,18 @@ int _dns_client_socket_ssl_send_ext(struct dns_server_info *server, SSL *ssl, co
 		return -1;
 	}
 
+	pthread_mutex_lock(&server->lock);
 	ret = _ssl_write_ext2(server, ssl, buf, num, flags);
 	if (ret > 0) {
+		pthread_mutex_unlock(&server->lock);
 		return ret;
 	}
 
 	ssl_ret = _ssl_get_error_ext(server, ssl, ret);
+	if (ssl_ret == SSL_ERROR_SSL) {
+		ssl_err = ERR_get_error();
+	}
+	pthread_mutex_unlock(&server->lock);
 	switch (ssl_ret) {
 	case SSL_ERROR_NONE:
 	case SSL_ERROR_ZERO_RETURN:
@@ -584,7 +594,6 @@ int _dns_client_socket_ssl_send_ext(struct dns_server_info *server, SSL *ssl, co
 		break;
 	case SSL_ERROR_SSL: {
 		char buff[256];
-		ssl_err = ERR_get_error();
 		int ssl_reason = ERR_GET_REASON(ssl_err);
 		if (ssl_reason == SSL_R_UNINITIALIZED || ssl_reason == SSL_R_PROTOCOL_IS_SHUTDOWN ||
 			ssl_reason == SSL_R_BAD_LENGTH || ssl_reason == SSL_R_SHUTDOWN_WHILE_IN_INIT ||
@@ -620,12 +629,18 @@ int _dns_client_socket_ssl_recv_ext(struct dns_server_info *server, SSL *ssl, vo
 		return -1;
 	}
 
+	pthread_mutex_lock(&server->lock);
 	ret = _ssl_read_ext(server, ssl, buf, num);
 	if (ret > 0) {
+		pthread_mutex_unlock(&server->lock);
 		return ret;
 	}
 
 	ssl_ret = _ssl_get_error_ext(server, ssl, ret);
+	if (ssl_ret == SSL_ERROR_SSL) {
+		ssl_err = ERR_get_error();
+	}
+	pthread_mutex_unlock(&server->lock);
 	switch (ssl_ret) {
 	case SSL_ERROR_NONE:
 	case SSL_ERROR_ZERO_RETURN:
@@ -641,8 +656,6 @@ int _dns_client_socket_ssl_recv_ext(struct dns_server_info *server, SSL *ssl, vo
 		break;
 	case SSL_ERROR_SSL: {
 		char buff[256];
-
-		ssl_err = ERR_get_error();
 		int ssl_reason = ERR_GET_REASON(ssl_err);
 
 		switch (ssl_reason) {
@@ -684,12 +697,20 @@ int _dns_client_socket_ssl_recv_ext(struct dns_server_info *server, SSL *ssl, vo
 
 int _dns_client_socket_ssl_send(struct dns_server_info *server, const void *buf, int num)
 {
-	return _dns_client_socket_ssl_send_ext(server, server->ssl, buf, num, 0);
+	int ret;
+	pthread_mutex_lock(&server->lock);
+	ret = _dns_client_socket_ssl_send_ext(server, server->ssl, buf, num, 0);
+	pthread_mutex_unlock(&server->lock);
+	return ret;
 }
 
 int _dns_client_socket_ssl_recv(struct dns_server_info *server, void *buf, int num)
 {
-	return _dns_client_socket_ssl_recv_ext(server, server->ssl, buf, num);
+	int ret;
+	pthread_mutex_lock(&server->lock);
+	ret = _dns_client_socket_ssl_recv_ext(server, server->ssl, buf, num);
+	pthread_mutex_unlock(&server->lock);
+	return ret;
 }
 
 int _dns_client_ssl_poll_event(struct dns_server_info *server_info, int ssl_ret)
@@ -1074,31 +1095,47 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 	int ret = -1;
 	struct epoll_event fd_event;
 	int ssl_ret = 0;
+	unsigned long ssl_err = 0;
+	int saved_errno = 0;
+	uint64_t entered_gen = 0;
+	dns_server_status status = DNS_SERVER_STATUS_DISCONNECTED;
+	int is_h2 = 0;
 
+	pthread_mutex_lock(&server_info->lock);
+	entered_gen = server_info->conn_gen;
+	status = server_info->status;
 	if (unlikely(server_info->ssl == NULL)) {
+		pthread_mutex_unlock(&server_info->lock);
 		tlog(TLOG_ERROR, "ssl is invalid, server %s", server_info->ip);
 		goto errout;
 	}
+	pthread_mutex_unlock(&server_info->lock);
 
-	if (server_info->status == DNS_SERVER_STATUS_CONNECTING) {
+	if (status == DNS_SERVER_STATUS_CONNECTING) {
 		/* do SSL handshake */
-		ret = _ssl_do_handshake(server_info);
+		ret = _ssl_do_handshake_and_error(server_info, &ssl_ret, &ssl_err, &saved_errno);
 		if (ret <= 0) {
 			memset(&fd_event, 0, sizeof(fd_event));
-			ssl_ret = _ssl_get_error(server_info, ret);
+			pthread_mutex_lock(&server_info->lock);
+			if (server_info->conn_gen != entered_gen || server_info->ssl == NULL) {
+				pthread_mutex_unlock(&server_info->lock);
+				return 0;
+			}
 			if (_dns_client_ssl_poll_event(server_info, ssl_ret) == 0) {
+				pthread_mutex_unlock(&server_info->lock);
 				return 0;
 			}
 
 			_dns_client_tls_clear_session(server_info);
+			pthread_mutex_unlock(&server_info->lock);
 			if (ssl_ret != SSL_ERROR_SYSCALL) {
-				unsigned long ssl_err = ERR_get_error();
 				int ssl_reason = ERR_GET_REASON(ssl_err);
 				tlog(TLOG_WARN, "Handshake with %s failed, error no: %s(%d, %d, %d)\n", server_info->ip,
 					 ERR_reason_error_string(ssl_err), ret, ssl_ret, ssl_reason);
 				goto errout;
 			}
 
+			errno = saved_errno;
 			if (errno != ENETUNREACH) {
 				tlog(TLOG_WARN, "Handshake with %s failed, %s", server_info->ip, strerror(errno));
 			}
@@ -1112,6 +1149,10 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 		} else {
 			tlog(TLOG_DEBUG, "new session");
 			pthread_mutex_lock(&server_info->lock);
+			if (server_info->conn_gen != entered_gen || server_info->ssl == NULL) {
+				pthread_mutex_unlock(&server_info->lock);
+				return 0;
+			}
 			if (server_info->ssl_session) {
 				/* free session */
 				SSL_SESSION_free(server_info->ssl_session);
@@ -1134,9 +1175,9 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 		unsigned int alpn_len = 0;
 		/* alpn_selected and status are read by query senders on other threads */
 		pthread_mutex_lock(&server_info->lock);
-		if (server_info->ssl == NULL) {
+		if (server_info->conn_gen != entered_gen || server_info->ssl == NULL) {
 			pthread_mutex_unlock(&server_info->lock);
-			goto errout;
+			return 0;
 		}
 		SSL_get0_alpn_selected(server_info->ssl, &alpn_data, &alpn_len);
 		if (alpn_data && alpn_len > 0 && alpn_len < sizeof(server_info->alpn_selected)) {
@@ -1148,16 +1189,17 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 		}
 
 		server_info->status = DNS_SERVER_STATUS_CONNECTED;
-		pthread_mutex_unlock(&server_info->lock);
 		memset(&fd_event, 0, sizeof(fd_event));
 		fd_event.events = EPOLLIN | EPOLLOUT;
 		fd_event.data.ptr = server_info;
 		if (server_info->fd > 0) {
 			if (epoll_ctl(client.epoll_fd, EPOLL_CTL_MOD, server_info->fd, &fd_event) != 0) {
+				pthread_mutex_unlock(&server_info->lock);
 				tlog(TLOG_ERROR, "epoll ctl failed, %s", strerror(errno));
 				goto errout;
 			}
 		}
+		pthread_mutex_unlock(&server_info->lock);
 
 		event->events = EPOLLOUT;
 	}
@@ -1173,13 +1215,36 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 	}
 
 	/* Check if HTTPS server negotiated HTTP/2 */
-	if (server_info->type == DNS_SERVER_HTTPS && strncmp(server_info->alpn_selected, "h2", sizeof("h2")) == 0) {
+	pthread_mutex_lock(&server_info->lock);
+	if (server_info->conn_gen != entered_gen || server_info->ssl == NULL) {
+		pthread_mutex_unlock(&server_info->lock);
+		return 0;
+	}
+	is_h2 = (server_info->type == DNS_SERVER_HTTPS &&
+			 strncmp(server_info->alpn_selected, "h2", sizeof("h2")) == 0);
+	pthread_mutex_unlock(&server_info->lock);
+	if (is_h2) {
 		ret = _dns_client_process_http2(server_info, event, now);
 		if (ret > 0) {
 			pthread_mutex_lock(&client.server_list_lock);
-			_dns_client_close_socket_ext(server_info, 1);
+			pthread_mutex_lock(&server_info->lock);
+			if (server_info->conn_gen != entered_gen) {
+				pthread_mutex_unlock(&server_info->lock);
+				pthread_mutex_unlock(&client.server_list_lock);
+				return 0;
+			}
+			pthread_mutex_unlock(&server_info->lock);
+			_dns_client_close_socket_ext_if_gen(server_info, 1, entered_gen);
 			ret = atomic_read(&server_info->retired) ? -1 : _dns_client_create_socket(server_info);
+			if (ret < 0) {
+				pthread_mutex_lock(&server_info->lock);
+				server_info->recv_buff.len = 0;
+				server_info->send_buff.len = 0;
+				pthread_mutex_unlock(&server_info->lock);
+				_dns_client_close_socket(server_info);
+			}
 			pthread_mutex_unlock(&client.server_list_lock);
+			return ret < 0 ? -1 : 0;
 		}
 		if (ret < 0) {
 			goto errout;
@@ -1190,10 +1255,14 @@ int _dns_client_process_tls(struct dns_server_info *server_info, struct epoll_ev
 	return _dns_client_process_tcp(server_info, event, now);
 errout:
 	pthread_mutex_lock(&server_info->lock);
+	if (server_info->conn_gen != entered_gen) {
+		pthread_mutex_unlock(&server_info->lock);
+		return -1;
+	}
 	server_info->recv_buff.len = 0;
 	server_info->send_buff.len = 0;
 	pthread_mutex_unlock(&server_info->lock);
-	_dns_client_close_socket(server_info);
+	_dns_client_close_socket_if_gen(server_info, entered_gen);
 
 	return -1;
 }
@@ -1201,6 +1270,7 @@ errout:
 int _dns_client_send_tls(struct dns_server_info *server_info, void *packet, unsigned short len)
 {
 	int send_len = 0;
+	int ret = -1;
 	unsigned char inpacket_data[DNS_IN_PACKSIZE];
 	unsigned char *inpacket = inpacket_data;
 
@@ -1216,11 +1286,15 @@ int _dns_client_send_tls(struct dns_server_info *server_info, void *packet, unsi
 	memcpy(inpacket + 2, packet, len);
 	len += 2;
 
+	pthread_mutex_lock(&server_info->lock);
 	if (server_info->status != DNS_SERVER_STATUS_CONNECTED) {
-		return _dns_client_send_data_to_buffer(server_info, inpacket, len);
+		ret = _dns_client_send_data_to_buffer(server_info, inpacket, len);
+		pthread_mutex_unlock(&server_info->lock);
+		return ret;
 	}
 
 	if (server_info->ssl == NULL) {
+		pthread_mutex_unlock(&server_info->lock);
 		errno = EINVAL;
 		return -1;
 	}
@@ -1229,15 +1303,21 @@ int _dns_client_send_tls(struct dns_server_info *server_info, void *packet, unsi
 	if (send_len <= 0) {
 		if (errno == EAGAIN || errno == EPIPE || server_info->ssl == NULL) {
 			/* save data to buffer, and retry when EPOLLOUT is available */
-			return _dns_client_send_data_to_buffer(server_info, inpacket, len);
+			ret = _dns_client_send_data_to_buffer(server_info, inpacket, len);
+			pthread_mutex_unlock(&server_info->lock);
+			return ret;
 		} else if (server_info->ssl && errno != ENOMEM) {
 			_dns_client_shutdown_socket(server_info);
 		}
+		pthread_mutex_unlock(&server_info->lock);
 		return -1;
 	} else if (send_len < len) {
 		/* save remain data to buffer, and retry when EPOLLOUT is available */
-		return _dns_client_send_data_to_buffer(server_info, inpacket + send_len, len - send_len);
+		ret = _dns_client_send_data_to_buffer(server_info, inpacket + send_len, len - send_len);
+		pthread_mutex_unlock(&server_info->lock);
+		return ret;
 	}
 
+	pthread_mutex_unlock(&server_info->lock);
 	return 0;
 }

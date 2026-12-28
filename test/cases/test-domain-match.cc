@@ -98,3 +98,32 @@ TEST(DomainMatch, SnapshotLifetimeGenerationLimitAndConcurrentPublication)
 {
 	ASSERT_EXIT(_exit(SnapshotChecks()), ::testing::ExitedWithCode(0), "");
 }
+
+TEST(DomainMatch, LegacyPolicyGenerationBlocksStaleCacheWrites)
+{
+	uint64_t gen_before = 0;
+	struct dns_match_runtime *rt_before = dns_match_acquire_gen(&gen_before);
+	ASSERT_TRUE(dns_match_cache_allowed_gen(rt_before, gen_before));
+
+	/* Simulate legacy geosite content-change flush lifecycle. */
+	dns_match_policy_begin_flush();
+	EXPECT_FALSE(dns_match_cache_allowed_gen(rt_before, gen_before));
+	int stale_locked = dns_match_cache_begin_gen(rt_before, gen_before);
+	if (stale_locked) {
+		dns_match_cache_end();
+	}
+	EXPECT_FALSE(stale_locked);
+
+	uint64_t gen_during = 0;
+	struct dns_match_runtime *rt_during = dns_match_acquire_gen(&gen_during);
+	EXPECT_NE(gen_during, gen_before);
+	EXPECT_FALSE(dns_match_cache_allowed_gen(rt_during, gen_during));
+
+	dns_match_policy_end_flush();
+	EXPECT_FALSE(dns_match_cache_allowed_gen(rt_before, gen_before));
+	ASSERT_TRUE(dns_match_cache_begin_gen(rt_during, gen_during));
+	dns_match_cache_end();
+
+	dns_match_release(rt_during);
+	dns_match_release(rt_before);
+}

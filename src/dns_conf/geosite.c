@@ -2114,6 +2114,12 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 
 	geosite_replaying = 0;
 	if (_geosite_publish_candidate()) goto fail_caches;
+	/* domains_changed is already computed from the sorted lists above and is
+	 * guaranteed non-zero here (identical sets returned early). Bump policy_gen
+	 * atomically with the rule-tree swap under the write lock so stale in-flight
+	 * cache writes and pending coalescing are blocked even when duplicate entries
+	 * exist in the old list. */
+	content_changed = domains_changed;
 	/* Swap all group roots under the write lock, then release the old trees
 	 * outside the lock so concurrent readers (e.g. spawn_blocking rule checks)
 	 * never observe freed ART nodes and are not stalled during teardown. */
@@ -2124,23 +2130,20 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 		stage->candidate.domain_rule.tree = old;
 		stage->live->has_ip_rule_cname = stage->candidate.has_ip_rule_cname;
 	}
+	if (content_changed) {
+		dns_match_policy_begin_flush();
+	}
 	dns_conf_domain_rule_wrunlock();
 	_geosite_stage_free(stages); stages = NULL;
 	/* Group stack is restored to NULL (post-config-parsing state) */
 
 	hash_for_each_safe(geosite_dat_table.dats, i, tmp, dat, node)
 	{
-		/* Detect real content change (domains added or removed) so the DNS
-		 * cache is flushed only when rules actually changed — a reload
-		 * triggered by identical content must not wipe the cache. */
 		int kept = 0;
 		for (int d = 0; d < dat->old_domains.count; d++) {
 			if (_domain_cache_contains(&dat->new_domains, dat->old_domains.domains[d])) {
 				kept++;
 			}
-		}
-		if (kept != dat->old_domains.count || dat->new_domains.count != kept) {
-			content_changed = 1;
 		}
 
 		dat->need_update = 0;
@@ -2159,6 +2162,7 @@ static int _geosite_reload_rules_internal(int skip_mtime_check)
 	 * resolved under the previous rules do not mask the refreshed rules. */
 	if (content_changed) {
 		dns_cache_flush();
+		dns_match_policy_end_flush();
 	}
 
 	tlog(TLOG_INFO, "geosite: reload complete, %d domains added, %d rules removed",

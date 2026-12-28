@@ -123,7 +123,7 @@ int _dns_client_create_socket_tcp(struct dns_server_info *server_info)
 	event.data.ptr = server_info;
 	if (epoll_ctl(client.epoll_fd, EPOLL_CTL_ADD, fd, &event) != 0) {
 		tlog(TLOG_ERROR, "epoll ctl failed, %s", strerror(errno));
-		return -1;
+		goto errout;
 	}
 
 	tlog(TLOG_DEBUG, "tcp server %s connecting.\n", server_info->ip);
@@ -223,6 +223,10 @@ static int _dns_client_process_tcp_buff(struct dns_server_info *server_info)
 
 		tlog(TLOG_DEBUG, "recv tcp packet from %s, len = %d", server_info->ip, len);
 		time(&server_info->last_recv);
+		uint64_t recv_gen = 0;
+		pthread_mutex_lock(&server_info->lock);
+		recv_gen = server_info->conn_gen;
+		pthread_mutex_unlock(&server_info->lock);
 		/* process result */
 		if (_dns_client_recv(server_info, inpacket_data, dns_packet_len, &server_info->addr, server_info->ai_addrlen) !=
 			0) {
@@ -234,6 +238,13 @@ static int _dns_client_process_tcp_buff(struct dns_server_info *server_info)
 			http_head = NULL;
 		}
 
+		pthread_mutex_lock(&server_info->lock);
+		if (server_info->conn_gen != recv_gen) {
+			/* Callback closed/reconnected this server_info; stop processing the old event. */
+			pthread_mutex_unlock(&server_info->lock);
+			ret = 1;
+			goto out;
+		}
 		server_info->recv_buff.len -= len;
 		if (server_info->recv_buff.len < 0) {
 			BUG("Internal error.");
@@ -242,7 +253,9 @@ static int _dns_client_process_tcp_buff(struct dns_server_info *server_info)
 		/* move to next result */
 		if (server_info->recv_buff.len > 0) {
 			memmove(server_info->recv_buff.data, server_info->recv_buff.data + len, server_info->recv_buff.len);
+			pthread_mutex_unlock(&server_info->lock);
 		} else {
+			pthread_mutex_unlock(&server_info->lock);
 			ret = 0;
 			goto out;
 		}
@@ -323,6 +336,11 @@ int _dns_client_process_tcp(struct dns_server_info *server_info, struct epoll_ev
 {
 	int len = 0;
 	int ret = -1;
+	uint64_t entered_gen = 0;
+
+	pthread_mutex_lock(&server_info->lock);
+	entered_gen = server_info->conn_gen;
+	pthread_mutex_unlock(&server_info->lock);
 
 	if (event->events & EPOLLIN) {
 		/* receive from tcp */
@@ -351,14 +369,27 @@ int _dns_client_process_tcp(struct dns_server_info *server_info, struct epoll_ev
 		/* peer server close */
 		if (len == 0) {
 			pthread_mutex_lock(&client.server_list_lock);
-			_dns_client_close_socket(server_info);
-			server_info->recv_buff.len = 0;
-			if (server_info->send_buff.len > 0) {
-				/* still remain request data, reconnect and send*/
-				ret = _dns_client_create_socket(server_info);
+			pthread_mutex_lock(&server_info->lock);
+			if (server_info->conn_gen != entered_gen) {
+				pthread_mutex_unlock(&server_info->lock);
+				pthread_mutex_unlock(&client.server_list_lock);
+				return 0;
+			}
+			pthread_mutex_unlock(&server_info->lock);
+			_dns_client_close_socket_if_gen(server_info, entered_gen);
+			pthread_mutex_lock(&server_info->lock);
+			if (server_info->conn_gen == entered_gen) {
+				server_info->recv_buff.len = 0;
+				if (server_info->send_buff.len > 0) {
+					/* still remain request data, reconnect and send*/
+					ret = _dns_client_create_socket(server_info);
+				} else {
+					ret = 0;
+				}
 			} else {
 				ret = 0;
 			}
+			pthread_mutex_unlock(&server_info->lock);
 			pthread_mutex_unlock(&client.server_list_lock);
 			tlog(TLOG_DEBUG, "peer close, %s:%d", server_info->ip, server_info->port);
 			return ret;
@@ -370,18 +401,28 @@ int _dns_client_process_tcp(struct dns_server_info *server_info, struct epoll_ev
 			return 0;
 		}
 
-		if (_dns_client_process_tcp_buff(server_info) != 0) {
+		int buff_ret = _dns_client_process_tcp_buff(server_info);
+		if (buff_ret > 0) {
+			return 0;
+		}
+		if (buff_ret < 0) {
 			goto errout;
 		}
 	}
 
 	/* when connected */
 	if (event->events & EPOLLOUT) {
+		pthread_mutex_lock(&server_info->lock);
+		if (server_info->conn_gen != entered_gen) {
+			pthread_mutex_unlock(&server_info->lock);
+			return 0;
+		}
 		if (server_info->status == DNS_SERVER_STATUS_CONNECTING) {
 
 			int err = 0;
 			socklen_t err_len = sizeof(err);
 			if (getsockopt(server_info->fd, SOL_SOCKET, SO_ERROR, &err, &err_len) != 0 || err != 0) {
+				pthread_mutex_unlock(&server_info->lock);
 				if (err != 0) {
 					errno = err;
 				}
@@ -395,6 +436,7 @@ int _dns_client_process_tcp(struct dns_server_info *server_info, struct epoll_ev
 		if (server_info->status != DNS_SERVER_STATUS_CONNECTED) {
 			server_info->status = DNS_SERVER_STATUS_DISCONNECTED;
 		}
+		pthread_mutex_unlock(&server_info->lock);
 
 		if (server_info->send_buff.len > 0 || server_info->ssl_want_write == 1) {
 			/* send existing send_buffer data  */
@@ -445,9 +487,16 @@ int _dns_client_process_tcp(struct dns_server_info *server_info, struct epoll_ev
 
 errout:
 	pthread_mutex_lock(&client.server_list_lock);
+	pthread_mutex_lock(&server_info->lock);
+	if (server_info->conn_gen != entered_gen) {
+		pthread_mutex_unlock(&server_info->lock);
+		pthread_mutex_unlock(&client.server_list_lock);
+		return -1;
+	}
 	server_info->recv_buff.len = 0;
 	server_info->send_buff.len = 0;
-	_dns_client_close_socket(server_info);
+	pthread_mutex_unlock(&server_info->lock);
+	_dns_client_close_socket_if_gen(server_info, entered_gen);
 	pthread_mutex_unlock(&client.server_list_lock);
 
 	return -1;
@@ -513,12 +562,18 @@ void _dns_client_check_tcp(void)
 
 #if defined(OSSL_QUIC1_VERSION) && !defined(OPENSSL_NO_QUIC)
 		if (server_info->type == DNS_SERVER_QUIC || server_info->type == DNS_SERVER_HTTP3) {
+			int need_close = 0;
+			pthread_mutex_lock(&server_info->lock);
 			if (server_info->ssl) {
 				_ssl_do_handevent(server_info);
 				if (SSL_get_shutdown(server_info->ssl) != 0) {
-					_dns_client_close_socket_ext(server_info, 1);
-					tlog(TLOG_DEBUG, "quick server %s:%d shutdown.", server_info->ip, server_info->port);
+					need_close = 1;
 				}
+			}
+			pthread_mutex_unlock(&server_info->lock);
+			if (need_close) {
+				_dns_client_close_socket_ext(server_info, 1);
+				tlog(TLOG_DEBUG, "quick server %s:%d shutdown.", server_info->ip, server_info->port);
 			}
 		}
 #endif

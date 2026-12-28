@@ -16,15 +16,22 @@ int dns_match_kind(unsigned id);
 const char *dns_match_pattern(unsigned id);
 int dns_match_test(unsigned id, const char *domain, const struct dns_match_runtime *runtime);
 struct dns_match_runtime *dns_match_acquire(void);
+struct dns_match_runtime *dns_match_acquire_gen(uint64_t *policy_gen_out);
 struct dns_match_runtime *dns_match_retain(struct dns_match_runtime *runtime);
 void dns_match_release(struct dns_match_runtime *runtime);
 /* Single writer prepares and publishes. Candidate owns a complete validated generation. */
 struct dns_match_runtime *dns_match_prepare(const char *path);
 void dns_match_publish(struct dns_match_runtime *candidate);
+/* Monotonic policy generation covering both binary geosite-db and legacy geosite reloads. */
+uint64_t dns_match_policy_gen(void);
+void dns_match_policy_begin_flush(void);
+void dns_match_policy_end_flush(void);
 /* Hold only across cache insert/replace, never callbacks or DNS work. */
 int dns_match_cache_begin(const struct dns_match_runtime *runtime);
+int dns_match_cache_begin_gen(const struct dns_match_runtime *runtime, uint64_t policy_gen);
 void dns_match_cache_end(void);
 int dns_match_cache_allowed(const struct dns_match_runtime *runtime);
+int dns_match_cache_allowed_gen(const struct dns_match_runtime *runtime, uint64_t policy_gen);
 void dns_match_finalize(void);
 int dns_match_needs_database(void);
 /* Counts of groups and rules loaded in the current selective-generation snapshot. */

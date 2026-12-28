@@ -868,6 +868,7 @@ struct dns_request *_dns_server_new_child_request(struct dns_request *request, c
 	child_request->conf = request->conf;
     child_request->match_runtime = dns_match_retain(request->match_runtime);
     child_request->match_runtime_pinned = request->match_runtime_pinned;
+    child_request->rule_gen = request->rule_gen;
 	child_request->no_ip_rule_cname = request->no_ip_rule_cname;
 
 	if (request->has_ecs) {
@@ -1267,7 +1268,7 @@ int _dns_server_setup_request_conf_pre(struct dns_request *request)
 
 	request->conf = rule_group;
 	if (!request->match_runtime_pinned) {
-		request->match_runtime = dns_match_acquire();
+		request->match_runtime = dns_match_acquire_gen(&request->rule_gen);
 		request->match_runtime_pinned = 1;
 	}
 	memset(&domain_rule, 0, sizeof(domain_rule));

@@ -37,7 +37,11 @@ int _dns_client_create_socket(struct dns_server_info *server_info);
 
 void _dns_client_close_socket(struct dns_server_info *server_info);
 
+void _dns_client_close_socket_if_gen(struct dns_server_info *server_info, uint64_t expected_gen);
+
 void _dns_client_close_socket_ext(struct dns_server_info *server_info, int no_del_conn_list);
+
+void _dns_client_close_socket_ext_if_gen(struct dns_server_info *server_info, int no_del_conn_list, uint64_t expected_gen);
 
 void _dns_client_shutdown_socket(struct dns_server_info *server_info);
 

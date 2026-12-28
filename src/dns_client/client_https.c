@@ -65,6 +65,7 @@ int _dns_client_send_http1(struct dns_server_info *server_info, void *packet, un
 {
 	int send_len = 0;
 	int http_len = 0;
+	int ret = -1;
 	unsigned char inpacket_data[DNS_IN_PACKSIZE];
 	unsigned char *inpacket = inpacket_data;
 
@@ -73,11 +74,15 @@ int _dns_client_send_http1(struct dns_server_info *server_info, void *packet, un
 		return -1;
 	}
 
+	pthread_mutex_lock(&server_info->lock);
 	if (server_info->status != DNS_SERVER_STATUS_CONNECTED) {
-		return _dns_client_send_data_to_buffer(server_info, inpacket, http_len);
+		ret = _dns_client_send_data_to_buffer(server_info, inpacket, http_len);
+		pthread_mutex_unlock(&server_info->lock);
+		return ret;
 	}
 
 	if (server_info->ssl == NULL) {
+		pthread_mutex_unlock(&server_info->lock);
 		errno = EINVAL;
 		return -1;
 	}
@@ -86,15 +91,21 @@ int _dns_client_send_http1(struct dns_server_info *server_info, void *packet, un
 	if (send_len <= 0) {
 		if (errno == EAGAIN || errno == EPIPE || server_info->ssl == NULL) {
 			/* save data to buffer, and retry when EPOLLOUT is available */
-			return _dns_client_send_data_to_buffer(server_info, inpacket, http_len);
+			ret = _dns_client_send_data_to_buffer(server_info, inpacket, http_len);
+			pthread_mutex_unlock(&server_info->lock);
+			return ret;
 		} else if (server_info->ssl && errno != ENOMEM) {
 			_dns_client_shutdown_socket(server_info);
 		}
+		pthread_mutex_unlock(&server_info->lock);
 		return -1;
 	} else if (send_len < http_len) {
 		/* save remain data to buffer, and retry when EPOLLOUT is available */
-		return _dns_client_send_data_to_buffer(server_info, inpacket + send_len, http_len - send_len);
+		ret = _dns_client_send_data_to_buffer(server_info, inpacket + send_len, http_len - send_len);
+		pthread_mutex_unlock(&server_info->lock);
+		return ret;
 	}
 
+	pthread_mutex_unlock(&server_info->lock);
 	return 0;
 }

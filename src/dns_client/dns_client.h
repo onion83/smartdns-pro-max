@@ -155,6 +155,8 @@ struct dns_server_info {
 	 */
 	int process_depth;
 	int close_deferred;
+	uint64_t conn_gen;
+	uint64_t close_deferred_gen;
 };
 
 struct dns_server_pending_group {

@@ -22,9 +22,14 @@
 #include "dns_conf.h"
 #include "smartdns/dns_conf.h"
 
+#include <getopt.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif /*__cplusplus */
+
+int _config_prescan_group_option(int argc, char *argv[], const char *shortopts, const struct option *long_options,
+								 char *group_buf, size_t group_buf_size, int *found);
 
 int _config_group_begin(void *data, int argc, char *argv[]);
 

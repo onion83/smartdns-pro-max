@@ -74,6 +74,27 @@ fn test_rest_api_logout() {
 }
 
 #[test]
+fn test_rest_api_login_body_size_limit() {
+    let mut server = common::TestServer::new();
+    server.set_log_level(LogLevel::DEBUG);
+    assert!(server.start().is_ok());
+
+    let mut client = common::TestClient::new(&server.get_host());
+    client.set_with_auth_header(false);
+
+    let pad = "a".repeat(65 * 1024);
+    let oversized = format!(r#"{{"username":"admin","password":"{}"}}"#, pad);
+    for _ in 0..6 {
+        let (code, body) = client.post("/api/auth/login", &oversized).unwrap();
+        assert_eq!(code, 413, "expected 413, got {} with body {}", code, body);
+    }
+
+    /* Oversized unauthenticated logins must not consume login attempt slots. */
+    let res = client.login("admin", "password");
+    assert!(res.is_ok(), "valid login failed after oversized requests: {:?}", res);
+}
+
+#[test]
 fn test_rest_api_login_incorrect() {
     let mut server = common::TestServer::new();
     server.set_log_level(LogLevel::DEBUG);

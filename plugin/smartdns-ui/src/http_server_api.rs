@@ -312,6 +312,23 @@ impl API {
         resp
     }
 
+    async fn collect_body_limited(
+        body: body::Incoming,
+        limit: usize,
+    ) -> Result<Result<Bytes, Response<Full<Bytes>>>, HttpError> {
+        match http_body_util::Limited::new(body, limit).collect().await {
+            Ok(body) => Ok(Ok(body.to_bytes())),
+            Err(e) if e.is::<http_body_util::LengthLimitError>() => Ok(Err(API::response_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Request body exceeds size limit.",
+            )?)),
+            Err(_) => Ok(Err(API::response_error(
+                StatusCode::BAD_REQUEST,
+                "Failed to read request body.",
+            )?)),
+        }
+    }
+
     /// Login
     /// API: POST /api/auth/login
     ///     body:
@@ -325,7 +342,11 @@ impl API {
         req: Request<body::Incoming>,
     ) -> Result<Response<Full<Bytes>>, HttpError> {
         let is_https = this.is_https_server();
-        let whole_body = String::from_utf8(req.into_body().collect().await?.to_bytes().into())?;
+        let body_bytes = match API::collect_body_limited(req.into_body(), 64 * 1024).await? {
+            Ok(bytes) => bytes,
+            Err(resp) => return Ok(resp),
+        };
+        let whole_body = String::from_utf8(body_bytes.into())?;
         let userinfo = api_msg_parse_auth(whole_body.as_str());
         if let Err(e) = userinfo {
             return API::response_error(StatusCode::BAD_REQUEST, e.to_string().as_str());
@@ -402,15 +423,9 @@ impl API {
         req: Request<body::Incoming>,
     ) -> Result<Response<Full<Bytes>>, HttpError> {
         let params = API::get_params(&req);
-        let body_bytes = match http_body_util::Limited::new(req.into_body(), 1024 * 1024).collect().await {
-            Ok(body) => body.to_bytes(),
-            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-                return API::response_error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Request body exceeds size limit.",
-                );
-            }
-            Err(_) => return API::response_error(StatusCode::BAD_REQUEST, "Failed to read request body."),
+        let body_bytes = match API::collect_body_limited(req.into_body(), 1024 * 1024).await? {
+            Ok(bytes) => bytes,
+            Err(resp) => return Ok(resp),
         };
 
         let removed = if !body_bytes.is_empty() {
@@ -488,15 +503,9 @@ impl API {
         if token.is_none() {
             return unauth_response();
         }
-        let body_bytes = match http_body_util::Limited::new(req.into_body(), 64 * 1024).collect().await {
-            Ok(body) => body.to_bytes(),
-            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-                return API::response_error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Request body exceeds size limit.",
-                );
-            }
-            Err(_) => return API::response_error(StatusCode::BAD_REQUEST, "Failed to read request body."),
+        let body_bytes = match API::collect_body_limited(req.into_body(), 64 * 1024).await? {
+            Ok(bytes) => bytes,
+            Err(resp) => return Ok(resp),
         };
         let whole_body = String::from_utf8(body_bytes.into())?;
 
@@ -981,7 +990,11 @@ impl API {
         _param: APIRouteParam,
         _req: Request<body::Incoming>,
     ) -> Result<Response<Full<Bytes>>, HttpError> {
-        let whole_body = String::from_utf8(_req.into_body().collect().await?.to_bytes().into())?;
+        let body_bytes = match API::collect_body_limited(_req.into_body(), 64 * 1024).await? {
+            Ok(bytes) => bytes,
+            Err(resp) => return Ok(resp),
+        };
+        let whole_body = String::from_utf8(body_bytes.into())?;
         let level = api_msg_parse_loglevel(whole_body.as_str());
         if let Err(e) = level {
             return API::response_error(StatusCode::BAD_REQUEST, e.to_string().as_str());
@@ -1075,7 +1088,11 @@ impl API {
         req: Request<body::Incoming>,
     ) -> Result<Response<Full<Bytes>>, HttpError> {
         let data_server = this.get_data_server();
-        let whole_body = String::from_utf8(req.into_body().collect().await?.to_bytes().into())?;
+        let body_bytes = match API::collect_body_limited(req.into_body(), 64 * 1024).await? {
+            Ok(bytes) => bytes,
+            Err(resp) => return Ok(resp),
+        };
+        let whole_body = String::from_utf8(body_bytes.into())?;
         let settings = api_msg_parse_key_value(whole_body.as_str());
         if let Err(e) = settings {
             return API::response_error(StatusCode::BAD_REQUEST, e.to_string().as_str());
@@ -1404,7 +1421,11 @@ impl API {
         _param: APIRouteParam,
         req: Request<body::Incoming>,
     ) -> Result<Response<Full<Bytes>>, HttpError> {
-        let whole_body = String::from_utf8(req.into_body().collect().await?.to_bytes().into())?;
+        let body_bytes = match API::collect_body_limited(req.into_body(), 64 * 1024).await? {
+            Ok(bytes) => bytes,
+            Err(resp) => return Ok(resp),
+        };
+        let whole_body = String::from_utf8(body_bytes.into())?;
         let retention_days = api_msg_parse_database_cleanup_request(whole_body.as_str());
         if let Err(e) = retention_days {
             return API::response_error(StatusCode::BAD_REQUEST, e.to_string().as_str());
@@ -1746,8 +1767,11 @@ impl API {
 
         let path: String = path.unwrap();
 
-        let whole_body =
-            String::from_utf8(req.into_body().collect().await?.to_bytes().into())?;
+        let body_bytes = match API::collect_body_limited(req.into_body(), 4 * 1024 * 1024).await? {
+            Ok(bytes) => bytes,
+            Err(resp) => return Ok(resp),
+        };
+        let whole_body = String::from_utf8(body_bytes.into())?;
         let v: serde_json::Value = match serde_json::from_str(&whole_body) {
             Ok(v) => v,
             Err(e) => {
@@ -2011,9 +2035,9 @@ impl API {
 
         let tag: String = tag.unwrap();
 
-        let bytes = match http_body_util::Limited::new(req.into_body(), 64 * 1024 * 1024 + 65536).collect().await {
-            Ok(body) => body.to_bytes(),
-            Err(_) => return API::response_error(StatusCode::PAYLOAD_TOO_LARGE, "Geosite body exceeds size limit"),
+        let bytes = match API::collect_body_limited(req.into_body(), 64 * 1024 * 1024 + 65536).await? {
+            Ok(bytes) => bytes,
+            Err(resp) => return Ok(resp),
         };
         let whole_body = String::from_utf8(bytes.into())?;
         let v: serde_json::Value = match serde_json::from_str(&whole_body) {

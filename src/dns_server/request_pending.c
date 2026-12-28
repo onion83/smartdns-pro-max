@@ -37,6 +37,7 @@ int _dns_server_set_to_pending_list(struct dns_request *request)
 	key = jhash(&(request->qtype), sizeof(request->qtype), key);
 	key = jhash(&(request->server_flags), sizeof(request->server_flags), key);
 	key = jhash(&request->edns0_do, sizeof(request->edns0_do), key);
+	key = jhash(&request->rule_gen, sizeof(request->rule_gen), key);
 	pthread_mutex_lock(&server.request_pending_lock);
 	hash_for_each_possible(server.request_pending, pending_list_tmp, node, key)
 	{
@@ -44,7 +45,8 @@ int _dns_server_set_to_pending_list(struct dns_request *request)
 			continue;
 		}
 
-		if (request->server_flags != pending_list_tmp->server_flags || request->edns0_do != pending_list_tmp->edns0_do) {
+		if (request->server_flags != pending_list_tmp->server_flags || request->edns0_do != pending_list_tmp->edns0_do ||
+			request->rule_gen != pending_list_tmp->rule_gen) {
 			continue;
 		}
 
@@ -78,6 +80,7 @@ int _dns_server_set_to_pending_list(struct dns_request *request)
 		pending_list->edns0_do = request->edns0_do;
 		pending_list->no_ip_rule_cname = request->no_ip_rule_cname;
 		pending_list->server_flags = request->server_flags;
+		pending_list->rule_gen = request->rule_gen;
 		safe_strncpy(pending_list->domain, request->domain, DNS_MAX_CNAME_LEN);
 		safe_strncpy(pending_list->dns_group_name, request->dns_group_name, DNS_GROUP_NAME_LEN);
 		hash_add(server.request_pending, &pending_list->node, key);

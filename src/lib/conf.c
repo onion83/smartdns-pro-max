@@ -478,9 +478,10 @@ static int conf_parse_args(char *key, char *value, int *argc, char **argv)
 			continue;
 		}
 
-		if ((*ptr == '"' || *ptr == '\'') && start == NULL) {
+		if ((*ptr == '"' || *ptr == '\'') && sep_flag == ' ' && start == NULL) {
 			sep_flag = *ptr;
-			start = NULL;
+			ptr++;
+			continue;
 		}
 
 		if (*ptr != sep_flag && start == NULL) {
@@ -490,6 +491,13 @@ static int conf_parse_args(char *key, char *value, int *argc, char **argv)
 		}
 
 		if (*ptr == sep_flag && start == NULL) {
+			if (sep_flag != ' ') {
+				/* Preserve empty quoted arguments (e.g. "" or '') and close the quote. */
+				argv[count] = ptr;
+				*ptr = '\0';
+				count++;
+				sep_flag = ' ';
+			}
 			ptr++;
 			continue;
 		}

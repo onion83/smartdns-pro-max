@@ -966,7 +966,7 @@ void _dns_server_get_domain_rule_by_domain(struct dns_request *request, const ch
 	}
 
 	if (!request->match_runtime_pinned) {
-		request->match_runtime = dns_match_acquire();
+		request->match_runtime = dns_match_acquire_gen(&request->rule_gen);
 		request->match_runtime_pinned = 1;
 	}
 	_dns_server_domain_rule_release(&request->domain_rule);

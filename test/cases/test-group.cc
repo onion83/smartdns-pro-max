@@ -21,6 +21,7 @@
 #include "include/utils.h"
 #include "server.h"
 #include "gtest/gtest.h"
+#include "smartdns/dns_conf.h"
 
 class Group : public ::testing::Test
 {
@@ -711,4 +712,110 @@ group-end
 	EXPECT_EQ(client.GetAnswer()[0].GetName(), "a.com");
 	EXPECT_EQ(client.GetAnswer()[0].GetTTL(), 600);
 	EXPECT_EQ(client.GetAnswer()[0].GetData(), "1.1.1.0");
+}
+
+TEST_F(Group, domain_rules_and_group_match_attached_group_options)
+{
+	smartdns::MockServer server_upstream;
+	smartdns::MockServer server_child_upstream;
+	smartdns::Server server;
+
+	server_upstream.Start("udp://0.0.0.0:61053", [](struct smartdns::ServerRequestContext *request) {
+		if (request->qtype != DNS_T_A) {
+			return smartdns::SERVER_REQUEST_SOA;
+		}
+		smartdns::MockServer::AddIP(request, request->domain.c_str(), "9.9.9.9", 600);
+		return smartdns::SERVER_REQUEST_OK;
+	});
+	server_child_upstream.Start("udp://0.0.0.0:62053", [](struct smartdns::ServerRequestContext *request) {
+		if (request->qtype != DNS_T_A) {
+			return smartdns::SERVER_REQUEST_SOA;
+		}
+		smartdns::MockServer::AddIP(request, request->domain.c_str(), "6.6.6.6", 600);
+		return smartdns::SERVER_REQUEST_OK;
+	});
+
+	server.Start(R"""(bind [::]:60053
+bind [::]:60054 -group child
+server udp://127.0.0.1:61053
+server udp://127.0.0.1:62053 -group child -exclude-default-group
+domain-rules /a.com/ -a 1.1.1.1 --group=child
+domain-rules /b.com/ -a 2.2.2.2 -gchild
+domain-rules /c.com/ -a 3.3.3.3 -group=child
+domain-rules /d.com/ -a 4.4.4.4 -N -gchild
+group-begin outer
+domain-rules /e.com/ -a 5.5.5.5 --group=child
+group-match -d f.com --group=child
+group-match -d g.com -gchild
+group-end
+)""");
+
+	smartdns::Client client;
+	ASSERT_TRUE(client.Query("a.com", 60053));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "9.9.9.9");
+
+	ASSERT_TRUE(client.Query("a.com", 60054));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "1.1.1.1");
+
+	ASSERT_TRUE(client.Query("b.com", 60053));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "9.9.9.9");
+
+	ASSERT_TRUE(client.Query("b.com", 60054));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "2.2.2.2");
+
+	ASSERT_TRUE(client.Query("c.com", 60054));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "3.3.3.3");
+
+	/* -gchild was consumed as the value of -N, so d.com stays in default group. */
+	ASSERT_TRUE(client.Query("d.com", 60053));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "4.4.4.4");
+
+	ASSERT_TRUE(client.Query("e.com", 60054));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "5.5.5.5");
+
+	ASSERT_TRUE(client.Query("e.com", 60053));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "9.9.9.9");
+
+	/* f.com and g.com must route to child's upstream (6.6.6.6), not default (9.9.9.9). */
+	ASSERT_TRUE(client.Query("f.com", 60053));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "6.6.6.6");
+
+	ASSERT_TRUE(client.Query("g.com", 60053));
+	ASSERT_EQ(client.GetAnswerNum(), 1);
+	EXPECT_EQ(client.GetAnswer()[0].GetData(), "6.6.6.6");
+}
+
+TEST_F(Group, empty_quoted_group_option_rejected)
+{
+	const char *bad_cases[] = {
+		"bind [::]:60053\ndomain-rules /a.com/ -g \"\" -a 1.1.1.1\n",
+		"bind [::]:60053\ndomain-rules /a.com/ -g '' -a 1.1.1.1\n",
+		"bind [::]:60053\ndomain-rules /a.com/ -a 1.1.1.1 -g \"\"\n",
+		"bind [::]:60053\ngroup-match -d a.com -g \"\"\n",
+	};
+
+	for (const char *cfg : bad_cases) {
+		std::string file = "/tmp/smartdns_empty_group_" + smartdns::GenerateRandomString(6) + ".conf";
+		std::ofstream ofs(file);
+		ASSERT_TRUE(ofs.is_open());
+		Defer
+		{
+			ofs.close();
+			unlink(file.c_str());
+		};
+		ofs << cfg;
+		ofs.flush();
+		ofs.close();
+
+		EXPECT_EXIT(_exit(dns_server_load_conf(file.c_str()) != 0 ? 0 : 1), ::testing::ExitedWithCode(0), "") << cfg;
+	}
 }

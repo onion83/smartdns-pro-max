@@ -249,6 +249,7 @@ struct dns_request_pending_list {
 	int no_ip_rule_cname;
 	char domain[DNS_MAX_CNAME_LEN];
 	uint32_t server_flags;
+	uint64_t rule_gen;
 	char dns_group_name[DNS_GROUP_NAME_LEN];
 	struct list_head request_list;
 	struct hlist_node node;
@@ -303,6 +304,7 @@ struct rule_trace;
 struct dns_request {
 	struct dns_match_runtime *match_runtime;
 	int match_runtime_pinned;
+	uint64_t rule_gen;
 	atomic_t refcnt;
 
 	struct dns_server_conn_head *conn;

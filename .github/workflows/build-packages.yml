@@ -562,6 +562,9 @@ jobs:
     needs: www
     if: ${{ inputs.publish_ghcr != false }}
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: builder-base-${{ matrix.arch }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -601,7 +604,14 @@ jobs:
       # inputs (saves ~5 min of OpenSSL/curl compilation per run). Any change
       # to Dockerfile.builder-base or the third-party build scripts produces
       # a new hash tag, forcing a rebuild so CI never silently reuses a stale
-      # base image. The rolling :<arch> tag is refreshed alongside it.
+      # base image. Distinguishes "manifest not found" from auth/network errors
+      # so transient registry issues never trigger an unintended rebuild.
+      # Shared concurrency group `builder-base-<arch>` avoids running
+      # concurrently with `.github/workflows/builder-base.yml` (note: GitHub
+      # Actions keeps at most one pending run per group; newer pending runs
+      # replace older ones). Pushes here stay best-effort so a transient GHCR
+      # hiccup never fails a release build; use `builder-base.yml` for strict
+      # authoritative base-image refreshes.
       - name: Fetch or build base builder image
         env:
           IMAGE: ${{ steps.image.outputs.image }}
@@ -612,18 +622,66 @@ jobs:
           BASE="smartdns-builder-${{ matrix.arch }}-base"
           BIMG="${IMAGE}-builder-base:${{ matrix.arch }}-${HASH}"
           ROLLING="${IMAGE}-builder-base:${{ matrix.arch }}"
-          if docker pull "${BIMG}"; then
+
+          verify_cid=""
+          verify_tmpdir=""
+          cleanup_verify() {
+            if [ -n "${verify_cid}" ]; then
+              docker rm -f "${verify_cid}" >/dev/null 2>&1 || true
+              verify_cid=""
+            fi
+            if [ -n "${verify_tmpdir}" ]; then
+              rm -rf "${verify_tmpdir}"
+              verify_tmpdir=""
+            fi
+          }
+          trap cleanup_verify EXIT
+
+          verify_base_image() {
+            local img="$1"
+            local actual_arch
+            actual_arch=$(docker image inspect --format '{{.Architecture}}' "${img}")
+            if [ "${actual_arch}" != "${{ matrix.arch }}" ]; then
+              echo "ERROR: expected architecture '${{ matrix.arch }}', got '${actual_arch}'" >&2
+              return 1
+            fi
+            verify_tmpdir=$(mktemp -d)
+            verify_cid=$(docker create "${img}")
+            docker cp "${verify_cid}:/opt/geosite/include/geosite.h" "${verify_tmpdir}/geosite.h"
+            docker cp "${verify_cid}:/opt/geosite/share/licenses/libgeosite/LICENSE" "${verify_tmpdir}/LICENSE-libgeosite"
+            if ! cmp -s src/include/smartdns/geosite.h "${verify_tmpdir}/geosite.h"; then
+              echo "ERROR: /opt/geosite/include/geosite.h differs from src/include/smartdns/geosite.h" >&2
+              return 1
+            fi
+            if ! cmp -s third_party/LICENSE-libgeosite "${verify_tmpdir}/LICENSE-libgeosite"; then
+              echo "ERROR: /opt/geosite/share/licenses/libgeosite/LICENSE differs from third_party/LICENSE-libgeosite" >&2
+              return 1
+            fi
+            cleanup_verify
+          }
+
+          if OUT=$(docker buildx imagetools inspect "${BIMG}" 2>&1); then
+            docker pull "${BIMG}"
+            verify_base_image "${BIMG}"
             docker tag "${BIMG}" "${BASE}"
+            docker tag "${BIMG}" "${ROLLING}"
             echo "base: pulled from GHCR (${HASH})"
-          else
+            docker push "${ROLLING}" || echo "WARNING: rolling base image sync failed (non-fatal; run builder-base.yml for strict refresh)"
+          elif echo "${OUT}" | grep -qiE 'manifest unknown|no such manifest|name unknown' || \
+               echo "${OUT}" | grep -qiF "${BIMG}: not found"; then
             echo "base: hash ${HASH} not on GHCR yet, building (~5 min)..."
             docker buildx build -f Dockerfile.builder-base \
               --platform linux/${{ matrix.arch }} \
               -t "${BASE}" -t "${BIMG}" -t "${ROLLING}" --load .
+            verify_base_image "${BASE}"
             # Best effort: a transient GHCR failure must not fail the
             # whole run just because the cache could not be updated
             docker push "${BIMG}" || echo "WARNING: hashed base image push failed (non-fatal)"
             docker push "${ROLLING}" || echo "WARNING: rolling base image push failed (non-fatal)"
+          else
+            echo "ERROR: failed to inspect ${BIMG}:" >&2
+            echo "${OUT}" >&2
+            exit 1
           fi
 
       - name: Build and push release image (native arch, ~2 min)

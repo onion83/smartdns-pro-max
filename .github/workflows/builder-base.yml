@@ -1,0 +1,234 @@
+# Manually build and publish the prebuilt musl builder-base images to GHCR.
+#
+# Both architectures run natively (no QEMU emulation):
+#   - amd64: ubuntu-24.04
+#   - arm64: ubuntu-24.04-arm
+#
+# Tagging & concurrency contract (shared with build-packages.yml):
+#   - Immutable-intent input hash tag: ghcr.io/<owner>/smartdns-pro-max-builder-base:<arch>-<HASH>
+#   - Rolling convenience tag:         ghcr.io/<owner>/smartdns-pro-max-builder-base:<arch>
+#   - Both workflows share concurrency group `builder-base-<arch>` so a fallback
+#     build never runs concurrently with a manual rebuild. Note: GitHub Actions
+#     keeps at most one running and one pending run per concurrency group (a
+#     newer pending run replaces an older pending run), so avoid stacking
+#     multiple rapid triggers expecting all of them to execute.
+#
+# Note: Alpine packages and Rust stable are not part of HASH. Use
+# `force_rebuild=true` to rebuild with `--pull --no-cache` and inspect the
+# published digest and toolchain versions in the job summary.
+
+name: Build Builder Base Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Target architecture to build
+        type: choice
+        options:
+          - both
+          - amd64
+          - arm64
+        default: both
+      force_rebuild:
+        description: Force rebuild with --pull --no-cache even if hash tag exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  plan:
+    name: select-architectures
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - name: Build architecture matrix
+        id: set
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          case "${ARCH}" in
+            amd64)
+              MATRIX='[{"arch":"amd64","runner":"ubuntu-24.04"}]'
+              ;;
+            arm64)
+              MATRIX='[{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
+              ;;
+            both)
+              MATRIX='[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
+              ;;
+            *)
+              echo "ERROR: unsupported arch '${ARCH}'" >&2
+              exit 1
+              ;;
+          esac
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+
+  build-base:
+    name: builder-base-${{ matrix.arch }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: builder-base-${{ matrix.arch }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Compute image tags and input hash
+        id: meta
+        run: |
+          IMAGE="ghcr.io/$(echo '${{ github.repository_owner }}' | tr 'A-Z' 'a-z')/smartdns-pro-max-builder-base"
+          HASH=$(sha256sum Dockerfile.builder-base \
+            third_party/build_openssl.sh third_party/build_curl.sh \
+            third_party/build_geosite.sh | sha256sum | cut -c1-12)
+          {
+            echo "image=${IMAGE}"
+            echo "hash=${HASH}"
+            echo "local_base=smartdns-builder-${{ matrix.arch }}-base"
+            echo "bimg=${IMAGE}:${{ matrix.arch }}-${HASH}"
+            echo "rolling=${IMAGE}:${{ matrix.arch }}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Check whether hash tag exists on GHCR
+        id: check
+        env:
+          BIMG: ${{ steps.meta.outputs.bimg }}
+        run: |
+          if OUT=$(docker buildx imagetools inspect "${BIMG}" 2>&1); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Found existing image: ${BIMG}"
+          elif echo "${OUT}" | grep -qiE 'manifest unknown|no such manifest|name unknown' || \
+               echo "${OUT}" | grep -qiF "${BIMG}: not found"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Image not found on GHCR (will build): ${BIMG}"
+          else
+            echo "ERROR: failed to inspect ${BIMG}:" >&2
+            echo "${OUT}" >&2
+            exit 1
+          fi
+
+      - name: Pull existing hash image or build new one
+        id: resolve
+        env:
+          LOCAL_BASE: ${{ steps.meta.outputs.local_base }}
+          BIMG: ${{ steps.meta.outputs.bimg }}
+          ROLLING: ${{ steps.meta.outputs.rolling }}
+          EXISTS: ${{ steps.check.outputs.exists }}
+          FORCE: ${{ inputs.force_rebuild }}
+        run: |
+          if [ "${FORCE}" != "true" ] && [ "${EXISTS}" = "true" ]; then
+            echo "action=sync-rolling" >> "$GITHUB_OUTPUT"
+            docker pull "${BIMG}"
+            docker tag "${BIMG}" "${LOCAL_BASE}"
+            docker tag "${BIMG}" "${ROLLING}"
+          else
+            echo "action=rebuilt" >> "$GITHUB_OUTPUT"
+            EXTRA_ARGS=""
+            if [ "${FORCE}" = "true" ]; then
+              EXTRA_ARGS="--pull --no-cache"
+            fi
+            # shellcheck disable=SC2086
+            docker buildx build -f Dockerfile.builder-base \
+              --platform linux/${{ matrix.arch }} \
+              ${EXTRA_ARGS} \
+              -t "${LOCAL_BASE}" -t "${BIMG}" -t "${ROLLING}" \
+              --load .
+          fi
+
+      - name: Verify architecture and libgeosite header/license consistency
+        env:
+          LOCAL_BASE: ${{ steps.meta.outputs.local_base }}
+        run: |
+          ACTUAL_ARCH=$(docker image inspect --format '{{.Architecture}}' "${LOCAL_BASE}")
+          if [ "${ACTUAL_ARCH}" != "${{ matrix.arch }}" ]; then
+            echo "ERROR: expected architecture '${{ matrix.arch }}', got '${ACTUAL_ARCH}'" >&2
+            exit 1
+          fi
+
+          CID=""
+          TMPDIR=""
+          cleanup() {
+            if [ -n "${CID}" ]; then
+              docker rm -f "${CID}" >/dev/null 2>&1 || true
+            fi
+            if [ -n "${TMPDIR}" ]; then
+              rm -rf "${TMPDIR}"
+            fi
+          }
+          trap cleanup EXIT
+
+          TMPDIR=$(mktemp -d)
+          CID=$(docker create "${LOCAL_BASE}")
+
+          docker cp "${CID}:/opt/geosite/include/geosite.h" "${TMPDIR}/geosite.h"
+          docker cp "${CID}:/opt/geosite/share/licenses/libgeosite/LICENSE" "${TMPDIR}/LICENSE-libgeosite"
+
+          if ! cmp -s src/include/smartdns/geosite.h "${TMPDIR}/geosite.h"; then
+            echo "ERROR: /opt/geosite/include/geosite.h differs from src/include/smartdns/geosite.h" >&2
+            exit 1
+          fi
+          if ! cmp -s third_party/LICENSE-libgeosite "${TMPDIR}/LICENSE-libgeosite"; then
+            echo "ERROR: /opt/geosite/share/licenses/libgeosite/LICENSE differs from third_party/LICENSE-libgeosite" >&2
+            exit 1
+          fi
+          echo "Verified arch=${ACTUAL_ARCH} and libgeosite header/license match repository."
+
+      - name: Push tags to GHCR
+        env:
+          ACTION: ${{ steps.resolve.outputs.action }}
+          BIMG: ${{ steps.meta.outputs.bimg }}
+          ROLLING: ${{ steps.meta.outputs.rolling }}
+        run: |
+          if [ "${ACTION}" = "rebuilt" ]; then
+            docker push "${BIMG}"
+          fi
+          docker push "${ROLLING}"
+
+      - name: Record image digest and toolchain versions
+        env:
+          ACTION: ${{ steps.resolve.outputs.action }}
+          HASH: ${{ steps.meta.outputs.hash }}
+          LOCAL_BASE: ${{ steps.meta.outputs.local_base }}
+          BIMG: ${{ steps.meta.outputs.bimg }}
+          ROLLING: ${{ steps.meta.outputs.rolling }}
+          FORCE: ${{ inputs.force_rebuild }}
+        run: |
+          DIGEST=$(docker buildx imagetools inspect "${BIMG}" | awk '/^Digest:/ {print $2; exit}')
+          ALPINE=$(docker run --rm "${LOCAL_BASE}" cat /etc/alpine-release)
+          RUSTC=$(docker run --rm "${LOCAL_BASE}" rustc --version)
+          OPENSSL=$(docker run --rm "${LOCAL_BASE}" openssl version)
+          CURL=$(docker run --rm "${LOCAL_BASE}" curl --version | head -n1)
+          GEOSITE=$(docker run --rm "${LOCAL_BASE}" cat /opt/geosite/.geosite-commit)
+          {
+            echo "### builder-base-${{ matrix.arch }} (${ACTION})"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Source SHA | \`${GITHUB_SHA}\` |"
+            echo "| Input hash | \`${HASH}\` |"
+            echo "| Force rebuild | \`${FORCE}\` |"
+            echo "| Hash tag | \`${BIMG}\` |"
+            echo "| Rolling tag | \`${ROLLING}\` |"
+            echo "| Digest | \`${DIGEST}\` |"
+            echo "| Alpine | \`${ALPINE}\` |"
+            echo "| Rust | \`${RUSTC}\` |"
+            echo "| OpenSSL | \`${OPENSSL}\` |"
+            echo "| curl | \`${CURL}\` |"
+            echo "| libgeosite | \`${GEOSITE}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

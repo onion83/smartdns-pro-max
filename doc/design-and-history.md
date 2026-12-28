@@ -1,8 +1,9 @@
 # SmartDNS Pro Max — 设计意图与开发历史
 
-> 本文档记录 `feature/geosite` 分支（SmartDNS Pro Max）的设计意图、主要历史修改，
-> 以及开发过程中遇到的关键问题与解决方案。功能层面的使用说明见
-> [geosite-config.md](geosite-config.md) 与根目录 [ReadMe.md](../ReadMe.md)。
+> 本文档记录 `main` 分支（原 `feature/geosite`，SmartDNS Pro Max）的设计意图、主要历史修改，
+> 以及开发过程中的关键架构决策与问题解决方案。功能层面的使用说明见
+> [geosite-config.md](geosite-config.md)、[geosite-db.md](geosite-db.md)、
+> [safe-config-updates.md](safe-config-updates.md) 与根目录 [ReadMe.md](../ReadMe.md)。
 > English version: [design-and-history_en.md](design-and-history_en.md)。
 
 ---
@@ -21,43 +22,45 @@
 
 ### 1.2 设计目标
 
-本分支围绕「geosite 域名分流的完整管理闭环」展开，设定了四个目标：
+随着 SmartDNS Pro Max 从单一功能分支演进为独立产品主线（`main`），设计目标已从最初的「geosite 域名分流闭环」扩展为六个核心支柱：
 
-1. **内核能力**：在 C 核心中实现 `geosite-dat` / `geosite-set` / `domain-rules` 规则体系，
-   支持本地 list 文件与远程 URL 两种数据源，热重载规则时同步清除受影响的 DNS 缓存；
-2. **诊断工具**：提供 `--check-domain-rule` CLI 与 WebUI 规则检查器，输出完整规则匹配链
-   （规则 ID、动作、cache 状态、服务器组、每台服务器的真实查询结果、动作链终端图 / DOT）。
-   CLI 与 WebUI 共用同一条真实查询管线，输出随配置与检查参数变化，不再各自实现一套查询；
-3. **WebUI 管理**：复用 smartdns-ui Rust 插件，通过 FFI 暴露 geosite 数据源列表、文件元数据、
-   单文件下载、强制下载、子配置编辑等 API，前端可视化编辑；
-4. **可复现构建**：重构 Docker 构建管线（amd64/arm64，`TARGETARCH` 双架构合一），
-   提供 builder-base（编译环境）/ builder（动态运行）/ release（静态发布，内嵌示例配置
-   与 WebUI）三类镜像，并解决 Rust 插件静态编译（musl + OpenSSL/libcurl）问题。
+1. **Geosite 双引擎内核**：保留 `geosite-dat` / `geosite-set` 文本列表兼容性的同时，引入独立 [libgeosite](https://github.com/onion83/geosite-inspector)（`geosite-db`）支持二进制 `geosite.dat` 按需分类加载与 PCRE2 正则，辅以核心层 `/keyword:`、`/regexp:` 选择器与分层合并规则；
+2. **统一真实查询诊断**：提供 `--check-domain-rule` CLI 与 WebUI 规则检查器，共用 `dns_server_trace_domain()` 真实查询管线输出完整 DAG（规则 ID、动作、cache 状态、服务器组、每台服务器的真实查询结果与动作链图 / DOT）；
+3. **安全更新与原子发布**：配置文件与 Geosite 源统一采用「候选预校验 → 临时私有文件 → 原子替换」语义，避免半更新状态；热重载通过代际隔离保证缓存一致性；
+4. **可观测性与双库维护**：将设置/统计库（`smartdns.db`）与查询日志库（`smartdns-log.db`）拆分以适配闪存/内存分层部署，提供在线备份、清理、完整性检查、VACUUM、统计重算及 Prometheus 指标接口；
+5. **WebUI 管理与 API 边界**：复用 smartdns-ui Rust 插件，通过 FFI 暴露配置、Geosite 双引擎状态、缓存域名管理、规则检查、数据库维护与监控图表 API，统一登录校验与请求体大小限制；
+6. **可复现构建与可控发布**：三份双架构 Dockerfile（amd64/arm64，`TARGETARCH`）覆盖 `builder-base` / `builder`（动态）/ `release`（全静态、内置 WebUI 与预置 `geosite-db.dat`）；GitHub Actions 与 Dependabot 收敛为按需手动触发。
 
 ### 1.3 架构分层
 
 ```
-┌─────────────────────────────┐
-│  WebUI (Next.js, 静态导出)   │  geosite 面板 / 规则检查器 / 配置编辑器
-├─────────────────────────────┤
-│  smartdns-ui 插件 (Rust cdylib) │  HTTP API (端口 6080) + SQLite
-│   └─ FFI 封装 (smartdns.rs)  │
-├─────────────────────────────┤
-│  C 核心 (src/)               │
-│   ├─ dns_conf/geosite.c      │  数据源管理、下载、diff、热重载
-│   ├─ dns_conf/domain_rule.c  │  规则匹配、规则链导出 (check-domain-rule)
-│   └─ smartdns.c              │  CLI 入口 (--check-domain-rule)
-└─────────────────────────────┘
+┌──────────────────────────────────┐
+│  WebUI (Next.js 16, 静态导出)     │  可拖拽仪表盘 / 规则检查器 / Geosite / 数据库维护 / 配置编辑
+├──────────────────────────────────┤
+│  smartdns-ui 插件 (Rust cdylib)   │  Hyper HTTP API (6080) + Prometheus + WebSocket 终端
+│   ├─ FFI 封装 (smartdns.rs)       │  JSON/状态导出、同步更新、配置校验、规则追踪
+│   ├─ config_storage.rs           │  配置与候选文件原子保存
+│   └─ db.rs                       │  双库管理：smartdns.db（设置/统计）+ smartdns-log.db（日志）
+├──────────────────────────────────┤
+│  C 核心 (src/)                    │
+│   ├─ dns_conf/geosite.c          │  文本源管理、下载、diff、原子发布、热重载
+│   ├─ dns_conf/domain_match.c     │  geosite-db (libgeosite) / keyword / regexp 与代际隔离
+│   ├─ dns_conf/domain_rule.c      │  规则树、读写锁保护、重放与分组参数解析
+│   ├─ dns_server/rule_trace.c     │  CLI 与 WebUI 共用的真实查询追踪管线
+│   └─ smartdns.c                  │  CLI 入口 (--check-domain-rule) 与监控重启
+└──────────────────────────────────┘
 ```
 
 关键设计约束：
 
-- **插件与主进程共享地址空间**（dlopen 加载），因此所有 Rust↔C 边界上的字符串
-  都遵循「C malloc 分配 → Rust `CString::from_raw` 接管并释放」的内存归属约定，
-  并避免 panic 跨越 FFI 边界。
-- **geosite 列表以 C 哈希表 `geosite_dat_table` 为唯一事实来源**。Rust 端不自行解析
-  配置文件，而是调用 C 侧导出的 JSON 接口，保证主配置 / `conf-file` 子配置中的
-  geosite 指令天然统一生效。
+- **插件与主进程共享地址空间**（`dlopen` 加载），所有 Rust↔C 边界上由 C `malloc` 分配并返回的字符串，
+  必须遵循「Rust 拷贝内容后调用 `libc::free()` 释放」的内存归属约定——**禁止**使用 `CString::from_raw()`
+  接管，以免在启用 jemalloc 等异构分配器时引发跨分配器异常；Release 启用 `panic = "abort"`，
+  回调与 FFI 边界禁止未受控 panic。
+- **geosite 数据源与运行状态以 C 核心为唯一事实来源**。Rust 端不自行解析配置文件或二次推断规则状态，
+  而是调用 C 侧导出的 JSON 接口，保证主配置与 `conf-file` 子配置天然一致。
+- **CLI 与 WebUI 共享查询/校验逻辑**。规则检查共用 `dns_server_trace_domain()`，配置保存预校验复用
+  当前二进制的 `-t --internal-check-config-file` 模式，避免“校验一套、运行一套”。
 
 ---
 
@@ -100,30 +103,25 @@
 - Rust 插件：`plugin/smartdns-ui/` 5 个文件，约 **+1500 行**（file_ops.rs ~675 行）
 - 合计 32 个文件，**+5662 / -58**
 
-### 2026-12 — 规则检查 DAG 与查询管线统一
+### 2026-12 — 统一追踪管线、双引擎、安全加固与主线确立
 
-| 提交 | 内容 |
-|------|------|
-| `f1ad32b` / `d979b41` | trace 事件增加 `role` / `parent` / `state`，核心直接给出 DAG；渲染层不再从线性顺序推断 |
-| `878c487` / `9c52a83` / `70beaad` / `3f39740` | DAG 呈现修正：ipset/nftset 按集合合并、match 摘要去重、SOA 节点按配置指令命名、补上 speed-check 与 response-mode 的取值 |
-| `29cd02b` / `d096149` | 并发上游晚到的应答保留在 fan-out 中；DOT 输出保留完整节点标签 |
-| `5f73308` / `e71b04f` / `c85585c` | `--trace-domain-rule` 并入 `--check-domain-rule`；检查不再绑定监听端口；退出前完整 teardown，消除退出时的 SIGSEGV |
-| `4c90601` / `76d995d` / `f4d6483` / `46c9178` / `2f5f54a` | 追踪查询恢复逐服务器结果、非 IP 记录 rdata、`clear_cache` / `query_all_servers` 与缓存命中状态；追踪请求禁用 dualstack 优选 |
-| `a589f73` / `c211434` | 删除 WebUI API 的静态解析路径；CLI 统一走 `dns_server_trace_domain()`，移除 645 行手写探测，逐服务器结果不带 ms |
-| `2a5e547` | `--check-domain-rule` 直接使用已缓存的 geosite 源，不再发起网络请求 |
-| `bd6f3d4` | 合并上游 `origin/master` |
-| `9851705` / `7a4aeb1` (webui) | 规则检查器按 `role` / `parent` 绘制 DAG；修正并列 join 的走线 |
-| `d87c38d` / `f7dd051` / `cdfeb6b` / `342100e` | 文档同步：共用查询管线、QUIC / H3 实测、主定时器分析 |
+| 主题 | 关键提交与摘要 |
+|------|----------------|
+| 规则追踪 DAG 与管线统一 | `f1ad32b` / `d979b41` / `c211434` / `9851705` (webui) — 核心直接输出 `role`/`parent`/`state` DAG；CLI 与 WebUI 共用 `dns_server_trace_domain()` 真实查询管线，支持非 IP rdata 与缓存控制 |
+| 双数据库、仪表盘与 `soa-ttl` | `1b378115` / `683402f2` / `4ec1ef2` (webui) / `30bd8ce` (webui) — 拆分 `smartdns.db` 与 `smartdns-log.db` 并提供在线维护与分组备份 API；WebUI 新增可拖拽仪表盘图表；新增 `soa-ttl` 与批量删缓存 |
+| 安全保存与 `geosite-db` 双引擎 | `81d58ffb` / `d25b2b59` / `8e72a49d` / `2862f3c1` / `c6a6913` / `17cb18f` (webui) — 配置保存全上下文预校验 + 原子替换；集成 [libgeosite](https://github.com/onion83/geosite-inspector) 实现按需分类加载、PCRE2 栈分配与规则分层 |
+| Docker 与 WebUI 工具链 | `ef743493` / `71eea83e` / `1264178d` / `424ce48`–`47dbe9a` (webui) — 统一 `/smartdns` 布局、Alpine 3.25 与内嵌 WebUI；前端升级 Next.js 16 / React 19 / MUI 9 / ESLint 10 / `tsrs` 并补齐 iOS 15 兼容 |
+| 上游合并、加固与 `main` 主线 | `f498542d` / `9b2f5e07` / `27f41e04` / `6fbf675b` / `4b0c5303` / `9fb8beb1` / `fd4766d` (webui) — 合入上游（含 Prometheus、DHCP 插件可选开关、多跳 CNAME 循环检测）；地址迁移至 `smartdns` 组织；加固连接与缓存代际隔离及 API 请求体上限；两仓切换默认分支为 `main`，CI/Dependabot 改为手动触发 |
 
-### 2026-12 下旬 — 数据库拆分、安全保存与 geosite-db 二进制引擎
+改动规模（截至 2026-12-28，`HEAD` 相对官方上游，不含未提交文档/前端改动）：
 
-| 提交 | 内容 |
-|------|------|
-| `1b378115` 等 | 设置/统计库（`smartdns.db`）与查询日志库（`smartdns-log.db`）拆分；新增 `/api/database/{info,backup,backups,cleanup,check,vacuum,recalculate}` 维护接口与 WebUI 可拖拽仪表盘图表 |
-| `683402f2` | 新增全局/规则级 `soa-ttl` 配置（及 `minimum` 抬升）与 `DELETE /api/cache/domains` 单条/批量删除 |
-| `81d58ffb` / `d25b2b59` | 配置保存改为完整主配置上下文预校验（`SMARTDNS_INTERNAL_CONFIG_CHECK=1`）+ 原子替换；Geosite 改用严格共享解析器与私有候选原子发布 |
-| `8e72a49d` / `c2632d8e` | 引入独立 `libgeosite` 实现 `geosite-db` 按需分类加载与 `/keyword:`、`/regexp:` 核心选择器，WebUI 新增 `geosite.dat*` 维护与统计入口 |
-| `ef743493` / `6dc4e6e7` / `9d9d8db3` | Docker 统一 `/smartdns` 布局、Alpine 3.25 运行时与预置 `geosite-db.dat`；修复 monitored restart 与多跳 CNAME loop 检测（返回 `SERVFAIL`） |
+- 主仓 `smartdns`（相对 `origin/master`，领先 **238** 个提交）：**155 个文件，+23,265 / -760**
+  - C 核心 `src/`：61 个文件，**+9,767 / -366**
+  - Rust 插件 `plugin/smartdns-ui/`：20 个文件，**+4,907 / -86**
+  - 测试 `test/`：15 个文件，**+2,291 / -6**
+  - 文档 `doc/`：33 个文件，**+4,263 / -0**
+  - 其他（示例配置 / Docker / CI / `third_party` 等）：26 个文件，**+2,037 / -302**
+- 前端 `smartdns-webui`（相对 `origin/main`，领先 **68** 个提交）：**89 个文件，+13,575 / -4,017**（不含 `package-lock.json` 为 88 个文件、**+9,234 / -708**；其中 `src/` 60 个文件、**+7,228 / -636**）
 
 ---
 
@@ -276,9 +274,71 @@ epoll 主循环（100 ms 基础节拍）
 **Rust 增量编译缓存导致旧产物被复用**
 
 - 问题：C 头文件变更后，bindgen 生成的 bindings 可能来自缓存，行为不一致。
-- 方案：约定每次 Docker 构建前 `rm -rf plugin/smartdns-ui/target`（已写入 CODEBUDDY.md）。
+- 方案：约定每次 Docker 构建前 `rm -rf plugin/smartdns-ui/target`（已纳入项目构建约定）。
 
 **macOS 本地编译不可行**
 
 - 结论：FFI 与链接依赖 Linux 工具链，统一走 Docker（builder-base → builder/release 二阶段），
   本地 macOS 仅用于前端开发。
+
+### 3.6 Geosite 双引擎与规则分层
+
+**为什么要并存 `geosite-dat`（文本）与 `geosite-db`（二进制）**
+
+- 文本列表便于手动增删和在线编辑，适合小型自定义名单；社区维护的大型 `geosite.dat` 动辄数十万条规则，
+  若继续展开为原生 ART 节点会消耗大量内存且重载缓慢。
+- `geosite-db` 通过 [libgeosite](https://github.com/onion83/geosite-inspector) 调用 `gs_open_selected()` **只解码活跃 `domain-rules` 引用的分类**，
+  热更新时采用「私有候选文件 → 校验 → 原子替换 → 短锁切换」流程，失败保留上一代运行时，
+  同时通过最大 4 代并发运行时上限防止高频重载造成内存膨胀。
+- 正则引擎明确分工：手工 `/regexp:/` 沿用 libc POSIX ERE（零外部依赖），`geosite.dat` 内置正则使用
+  PCRE2（由 `libgeosite` 的栈竞技场分配加速并限制匹配深度/堆）。
+- 规则优先级固定为 `geosite-db` < `keyword` < `regexp` < 原生域名规则（同层按声明顺序首条命中、跨层按动作合并），
+  详见 [geosite-db.md](geosite-db.md)。
+
+### 3.7 安全配置保存与双数据库拆分
+
+**为什么配置保存必须复用真实二进制做预校验**
+
+- 配置错误直接落盘会导致下次重启失败。因此 `PUT /api/config/file` 先用当前运行的 `smartdns` 二进制执行
+  隐藏校验模式（`-t --internal-check-config-file` + 候选内容 overlay），在完整主配置上下文中通过后，
+  再通过同目录临时文件 + 原子 `rename` 提交；对单文件 bind mount 直接拒绝覆盖，避免截断破坏宿主挂载。
+  详见 [safe-config-updates.md](safe-config-updates.md)。
+
+**为什么要拆分 `smartdns.db` 与 `smartdns-log.db`**
+
+- 设置与聚合统计属于低频写入、需持久化保存的数据（例如 OpenWrt 放 flash），而查询日志高频写入、体量大
+  （常放 RAM 或独立磁盘）。拆分为两个 SQLite 库并保留旧单库自动迁移后，备份、清理、VACUUM 与损坏恢复
+  均可按库独立控制。
+- WebUI 备份管理按「备份类型 + 时间戳 + 批次后缀」严格分组，避免旧版单文件与新版双文件备份混组；
+  恢复命令通过 `&&` 串联，只清理实际恢复数据库的 WAL / SHM 文件。
+
+### 3.8 并发连接生命周期与代际隔离
+
+**连接代际守卫（`conn_gen`）**
+
+- 上游连接（TLS / HTTP/2 / QUIC / TCP）在异步事件线程与工作线程间存在重连竞态：旧事件若在重连后继续操作
+  连接对象，可能误关或污染新连接。12 月底的加固为连接引入单调递增的 `conn_gen`，配合持锁 I/O、条件关闭接口
+  与新连接建立时重置接收缓冲区，确保过期回调与过期握手结果自动失效。
+
+**规则与缓存代际隔离（`policy_gen`）**
+
+- 此前缓存代际守卫仅覆盖二进制 `geosite-db` 运行时，文本 Geosite 重载后，在途旧请求仍可能把失效答案回填进
+  已清空的缓存。通过引入统一的 `policy_gen` 并在请求创建与 pending 合并阶段携带代际，热重载后两类引擎的
+  在途请求均不会回写过期缓存。
+
+**两遍式参数解析与 API 边界**
+
+- 针对 `domain-rules` / `group-match` 支持附着式 `-gchild` / `--group=child` 写法，统一采用副本上的
+  两遍 `getopt_long_only()` 预扫描，同时保留原始 replay `argv` 不被污染；配置分词器亦修正了空引号参数边界。
+- HTTP API（包括登录等入口）统一通过 `collect_body_limited()` 按接口类别限制请求体上限，区分 `413`（超限）
+  与 `400`（读取异常），防止异常请求无界占用内存。
+
+### 3.9 主分支确立与 CI / 镜像治理
+
+- **产品主线确立为 `main`**：在累计独立演进超过 200 个提交（含双引擎、规则追踪 DAG、双库管理与独立 WebUI）后，
+  两仓默认分支从 `feature/geosite` 正式切换为 `main`，旧 `feature/geosite` 与历史 `master` 仅作归档快照；
+  `origin` 始终指向官方上游（`smartdns/smartdns`、`smartdns/smartdns-webui`），保持定期合并能力。
+- **CI 成本与可控性收敛**：日常构建与验证转向本地 Docker 统一执行，两仓 GitHub Actions（含发布打包）统一收敛为
+  `workflow_dispatch` 手动触发，Dependabot 暂停自动 PR，避免无关提交与依赖噪音频繁触发云端构建。
+- **发布镜像语义统一**：`Dockerfile.release` 固定将 `/smartdns/www` 内嵌于镜像而不声明为 volume，避免升级镜像后
+  WebUI 被旧卷冻结；动态调试镜像（`Dockerfile.builder`）与发布镜像职责分离。

@@ -1,8 +1,9 @@
 # SmartDNS Pro Max — Design Intent and Development History
 
 > This document records the design intent, major development history, and key
-> problems solved along the way for the `feature/geosite` branch (SmartDNS Pro Max).
-> For usage-level documentation, see [geosite-config_en.md](geosite-config_en.md)
+> architectural decisions for the `main` branch (formerly `feature/geosite`, SmartDNS Pro Max).
+> For usage-level documentation, see [geosite-config_en.md](geosite-config_en.md),
+> [geosite-db_en.md](geosite-db_en.md), [safe-config-updates_en.md](safe-config-updates_en.md),
 > and the root [ReadMe_en.md](../ReadMe_en.md).
 > 中文版见 [design-and-history.md](design-and-history.md)。
 
@@ -26,51 +27,62 @@ scenario:
 
 ### 1.2 Design Goals
 
-This fork is built around "a complete management loop for geosite domain routing",
-with four goals:
+As SmartDNS Pro Max evolved from a feature branch into an independent product line (`main`),
+its design goals expanded from the initial geosite routing loop to six core pillars:
 
-1. **Core capability**: implement the `geosite-dat` / `geosite-set` / `domain-rules`
-   rule system in the C core, supporting both local list files and remote URLs;
-   clear the affected DNS caches when rules are hot-reloaded;
-2. **Diagnostics**: provide the `--check-domain-rule` CLI and a WebUI rule inspector
-   that output the complete rule-matching chain (rule ID, action, cache status, server
-   group, real query results per server, and the action chain as a terminal graph or
-   DOT). The CLI and WebUI share one real query pipeline, so their output follows the
-   configuration and check flags instead of each implementing its own queries;
-3. **WebUI management**: reuse the smartdns-ui Rust plugin and expose geosite data
-   source lists, file metadata, single-file download, forced download, sub-config
-   editing, etc. over FFI, with a visual frontend;
-4. **Reproducible builds**: rework the Docker build pipeline (amd64/arm64 unified via
-   `TARGETARCH`) with builder-base (build environment) / builder (dynamic runtime) /
-   release (static, with sample configs and WebUI baked in) image variants, and solve
-   static compilation of the Rust plugin (musl + OpenSSL/libcurl).
+1. **Dual-engine Geosite core**: keep compatibility with `geosite-dat` / `geosite-set` text
+   lists while integrating standalone [libgeosite](https://github.com/onion83/geosite-inspector) (`geosite-db`) for selective binary
+   `geosite.dat` category loading and PCRE2 regexes, complemented by core `/keyword:` and
+   `/regexp:` selectors and layered rule merging;
+2. **Unified real-query diagnostics**: `--check-domain-rule` CLI and the WebUI rule inspector
+   share `dns_server_trace_domain()` to emit a full DAG (rule ID, action, cache status, server
+   group, per-server real results, and terminal graph / DOT);
+3. **Safe updates and atomic publishing**: config files and geosite sources follow
+   "pre-validate candidate → private temp file → atomic replace" semantics to avoid partial
+   updates; generation guards keep caches consistent across hot reloads;
+4. **Observability and split SQLite maintenance**: split settings/stats (`smartdns.db`) from
+   query logs (`smartdns-log.db`) for flash vs RAM lifecycle management, with online backup,
+   cleanup, integrity check, VACUUM, recalculate, and Prometheus metrics APIs;
+5. **WebUI management and API boundaries**: extend the `smartdns-ui` Rust plugin over FFI for
+   config, dual-engine geosite status, cache domain management, rule inspection, database
+   maintenance, and monitoring charts, with uniform auth and request-body limits;
+6. **Reproducible builds and controlled releases**: three dual-arch Dockerfiles (amd64/arm64,
+   `TARGETARCH`) cover `builder-base`, `builder` (dynamic), and `release` (static, with WebUI
+   and pre-seeded `geosite-db.dat` baked in); GitHub Actions and Dependabot are manual-only.
 
 ### 1.3 Architecture Layers
 
 ```
-┌───────────────────────────────────┐
-│  WebUI (Next.js, static export)   │  geosite panel / rule inspector / config editor
-├───────────────────────────────────┤
-│  smartdns-ui plugin (Rust cdylib) │  HTTP API (port 6080) + SQLite
-│   └─ FFI wrappers (smartdns.rs)   │
-├───────────────────────────────────┤
-│  C core (src/)                    │
-│   ├─ dns_conf/geosite.c           │  data sources, download, diff, hot reload
-│   ├─ dns_conf/domain_rule.c       │  rule matching, chain export (check-domain-rule)
-│   └─ smartdns.c                   │  CLI entry (--check-domain-rule)
-└───────────────────────────────────┘
+┌─────────────────────────────────────┐
+│  WebUI (Next.js 16, static export)  │  dashboard / rule inspector / geosite / DB / config
+├─────────────────────────────────────┤
+│  smartdns-ui plugin (Rust cdylib)   │  Hyper HTTP API (6080) + Prometheus + WS terminal
+│   ├─ FFI wrappers (smartdns.rs)     │  JSON/stats export, sync update, check, trace
+│   ├─ config_storage.rs              │  atomic config & candidate saving
+│   └─ db.rs                          │  split DBs: smartdns.db + smartdns-log.db
+├─────────────────────────────────────┤
+│  C core (src/)                      │
+│   ├─ dns_conf/geosite.c             │  text sources, download, diff, atomic hot reload
+│   ├─ dns_conf/domain_match.c        │  geosite-db (libgeosite) / keyword / regexp / gen guard
+│   ├─ dns_conf/domain_rule.c         │  rule tree, rwlock, replay & group option parsing
+│   ├─ dns_server/rule_trace.c        │  shared real-query trace pipeline (CLI + WebUI)
+│   └─ smartdns.c                     │  CLI entry (--check-domain-rule) & monitor restart
+└─────────────────────────────────────┘
 ```
 
 Key design constraints:
 
-- **The plugin shares the address space with the main process** (loaded via dlopen),
-  so all strings crossing the Rust↔C boundary follow the ownership convention
-  "C mallocs → Rust takes over and frees via `CString::from_raw`", and panics must
-  never cross the FFI boundary.
-- **The geosite list treats the C hash table `geosite_dat_table` as the single source
-  of truth.** The Rust side does not parse config files itself; instead it calls C-side
-  JSON export functions, so geosite directives in the main config and in any
-  `conf-file` sub-configs take effect uniformly by construction.
+- **The plugin shares the address space with the main process** (loaded via `dlopen`).
+  Strings allocated by C `malloc` and returned to Rust must be copied and freed via
+  `libc::free()` — **never** via `CString::from_raw()`, which causes cross-allocator UB when
+  jemalloc or another allocator is enabled. Release builds use `panic = "abort"`, so panics
+  must not escape callbacks or FFI boundaries.
+- **The C core is the single source of truth for geosite sources and runtime state.** Rust
+  calls C-side JSON export functions rather than re-parsing config files, so main and
+  `conf-file` sub-configs stay consistent by construction.
+- **CLI and WebUI share query and validation logic.** Rule inspection shares
+  `dns_server_trace_domain()`, and config pre-commit checks reuse the running binary's
+  `-t --internal-check-config-file` mode.
 
 ---
 
@@ -113,30 +125,25 @@ Change scale (relative to upstream `origin/master`, as of 2026-11):
 - Rust plugin: 5 files in `plugin/smartdns-ui/`, roughly **+1500 lines** (file_ops.rs ~675 lines)
 - Total: 32 files changed, **+5662 / -58**
 
-### December 2026 — Rule-inspect DAG and a unified query pipeline
+### December 2026 — Unified Trace Pipeline, Dual Engine, Hardening, and `main` Cutover
 
-| Commit | Content |
-|--------|---------|
-| `f1ad32b` / `d979b41` | Trace events gained `role` / `parent` / `state`, so the core emits the DAG directly instead of the renderer inferring it from a linear order |
-| `878c487` / `9c52a83` / `70beaad` / `3f39740` | DAG rendering fixes: merge ipset/nftset per set, dedupe match summaries, name SOA nodes after the config directive, show speed-check and response-mode values |
-| `29cd02b` / `d096149` | Keep late replies from concurrent upstreams in the fan-out; preserve full node labels in DOT output |
-| `5f73308` / `e71b04f` / `c85585c` | Merged `--trace-domain-rule` into `--check-domain-rule`; the check no longer binds listen sockets; full teardown before exit removes the exit SIGSEGV |
-| `4c90601` / `76d995d` / `f4d6483` / `46c9178` / `2f5f54a` | Restored per-server results, rdata for non-IP records, `clear_cache` / `query_all_servers` and cache-hit status on traced queries; disable dualstack selection for traced requests |
-| `a589f73` / `c211434` | Removed the static resolve path from the WebUI API; the CLI now runs through `dns_server_trace_domain()`, deleting 645 lines of hand-written probing and dropping per-server ms |
-| `2a5e547` | `--check-domain-rule` uses already-cached geosite sources without any network request |
-| `bd6f3d4` | Merged upstream `origin/master` |
-| `9851705` / `7a4aeb1` (webui) | Rule inspector draws the DAG from `role` / `parent`; fixes routing of parallel joins |
-| `d87c38d` / `f7dd051` / `cdfeb6b` / `342100e` | Docs: shared query pipeline, QUIC / H3 verification, main-timer analysis |
+| Theme | Key Commits & Summary |
+|-------|-----------------------|
+| Trace DAG & unified pipeline | `f1ad32b` / `d979b41` / `c211434` / `9851705` (webui) — core emits `role`/`parent`/`state` DAG directly; CLI and WebUI share `dns_server_trace_domain()` with non-IP rdata and cache controls |
+| Split DBs, dashboard & `soa-ttl` | `1b378115` / `683402f2` / `4ec1ef2` (webui) / `30bd8ce` (webui) — split `smartdns.db` and `smartdns-log.db` with online maintenance and grouped backups; draggable dashboard charts; `soa-ttl` and batch cache delete |
+| Safe config & `geosite-db` dual engine | `81d58ffb` / `d25b2b59` / `8e72a49d` / `2862f3c1` / `c6a6913` / `17cb18f` (webui) — full-context config pre-validation + atomic rename; [libgeosite](https://github.com/onion83/geosite-inspector) selective loading, PCRE2 stack arena, and layered rules |
+| Docker & WebUI toolchain | `ef743493` / `71eea83e` / `1264178d` / `424ce48`–`47dbe9a` (webui) — unified `/smartdns` layout, Alpine 3.25, and baked-in WebUI; upgraded frontend to Next.js 16 / React 19 / MUI 9 / ESLint 10 / `tsrs` with iOS 15 compatibility |
+| Upstream sync, hardening & `main` | `f498542d` / `9b2f5e07` / `27f41e04` / `6fbf675b` / `4b0c5303` / `9fb8beb1` / `fd4766d` (webui) — synced upstream (Prometheus, optional DHCP plugin, multi-hop CNAME loop detection); migrated org URLs to `smartdns`; hardened connection/cache generations and API body limits; switched both repos to `main` with manual-only CI/Dependabot |
 
-### Late December 2026 — Database Split, Safe Config Updates, and `geosite-db`
+Change scale (as of 2026-12-28, `HEAD` vs upstream, excluding uncommitted doc/WebUI edits):
 
-| Commit | Content |
-|--------|---------|
-| `1b378115` etc. | Split settings/stats DB (`smartdns.db`) from query-log DB (`smartdns-log.db`); added `/api/database/{info,backup,backups,cleanup,check,vacuum,recalculate}` APIs and draggable dashboard charts |
-| `683402f2` | Added global/rule-level `soa-ttl` (with `minimum` lifting) and single/batch `DELETE /api/cache/domains` |
-| `81d58ffb` / `d25b2b59` | Config saves switched to full-context pre-commit validation (`SMARTDNS_INTERNAL_CONFIG_CHECK=1`) + atomic rename; geosite adopted a strict shared parser and atomic private-candidate publishing |
-| `8e72a49d` / `c2632d8e` | Integrated standalone `libgeosite` for selective `geosite-db` category loading plus core `/keyword:` and `/regexp:` selectors, and added WebUI `geosite.dat*` maintenance/stats |
-| `ef743493` / `6dc4e6e7` / `9d9d8db3` | Unified Docker `/smartdns` layout on Alpine 3.25 with pre-seeded `geosite-db.dat`; restored monitored restart and added multi-hop CNAME loop detection (`SERVFAIL`) |
+- Backend `smartdns` (vs `origin/master`, **238** commits ahead): **155 files, +23,265 / -760**
+  - C core `src/`: 61 files, **+9,767 / -366**
+  - Rust plugin `plugin/smartdns-ui/`: 20 files, **+4,907 / -86**
+  - Tests `test/`: 15 files, **+2,291 / -6**
+  - Docs `doc/`: 33 files, **+4,263 / -0**
+  - Other (examples / Docker / CI / `third_party`, etc.): 26 files, **+2,037 / -302**
+- Frontend `smartdns-webui` (vs `origin/main`, **68** commits ahead): **89 files, +13,575 / -4,017** (excluding `package-lock.json`: 88 files, **+9,234 / -708**; `src/` alone: 60 files, **+7,228 / -636**)
 
 ---
 
@@ -322,10 +329,72 @@ geosite's separate threads exist only to keep blocking downloads off the DNS pat
 - Problem: after C header changes, bindgen-generated bindings could come from cache,
   leading to inconsistent behavior.
 - Solution: agreed convention of running `rm -rf plugin/smartdns-ui/target` before
-  every Docker build (documented in CODEBUDDY.md).
+  every Docker build (recorded in project build conventions).
 
 **Local compilation on macOS is not viable**
 
 - Conclusion: FFI and linking depend on the Linux toolchain; always build via Docker
   (builder-base → builder/release, two stages); macOS locally is used for frontend
   development only.
+
+### 3.6 Dual-Engine Geosite and Rule Layering
+
+**Why keep both `geosite-dat` (text) and `geosite-db` (binary)**
+
+- Text lists are easy to edit manually for small custom lists, whereas community
+  `geosite.dat` archives contain hundreds of thousands of rules that would consume
+  excessive memory and reload slowly if expanded into native ART nodes.
+- `geosite-db` calls `gs_open_selected()` via [libgeosite](https://github.com/onion83/geosite-inspector) to **decode only categories
+  referenced by active `domain-rules`**. Updates publish via private candidate files,
+  validation, atomic swap, and a short lock, retaining the previous runtime on failure and
+  capping concurrent runtime generations at 4.
+- Regex engines are intentionally split: handwritten `/regexp:/` uses libc POSIX ERE
+  (zero extra dependency), while DAT regexes use PCRE2 with stack-arena allocation and
+  match/depth/heap limits.
+- Layer priority is `geosite-db` < `keyword` < `regexp` < native domain rules (first-match
+  within a layer, merged per action across layers); see [geosite-db_en.md](geosite-db_en.md).
+
+### 3.7 Safe Config Updates and Split Databases
+
+**Why config saves validate with the running binary**
+
+- Writing invalid config directly to disk breaks the next restart. `PUT /api/config/file`
+  validates candidates in the full main-config context via `-t --internal-check-config-file`
+  overlay mode before atomically renaming a same-directory temp file, and refuses to
+  overwrite single-file bind mounts. See [safe-config-updates_en.md](safe-config-updates_en.md).
+
+**Why split `smartdns.db` and `smartdns-log.db`**
+
+- Settings and aggregated stats are low-write durable state (e.g., flash on OpenWrt), while
+  query logs are high-write and bulky (often RAM or separate storage). Splitting them (with
+  automatic migration from legacy single DBs) decouples backup, cleanup, VACUUM, and
+  recovery lifecycles.
+- WebUI backup grouping keys on type + timestamp + batch suffix to isolate legacy single-file
+  backups from paired `-log` / `-settings` backups, and chains restore commands with `&&`
+  so WAL/SHM cleanup only runs for databases actually restored.
+
+### 3.8 Concurrent Connection Lifecycle and Generation Isolation
+
+- **Connection generation guards (`conn_gen`)**: upstream TLS/HTTP2/QUIC/TCP connections
+  increment a monotonic generation on each reconnect. Locked OpenSSL I/O, conditional close
+  helpers, and resetting the receive buffer on new connections prevent stale callbacks or
+  handshake results from affecting a newly established connection.
+- **Policy/cache generation isolation (`policy_gen`)**: requests and pending-query
+  coalescing now track a unified `policy_gen` covering both binary `geosite-db` and legacy
+  text geosite reloads, preventing in-flight requests from repopulating flushed caches.
+- **Two-pass option parsing and API limits**: attached `-gchild` / `--group=child` forms
+  are prescanned on an argv copy via `getopt_long_only()` without mutating replay argv, and
+  the config tokenizer preserves empty-quoted arguments. All HTTP body reads (including
+  login) share `collect_body_limited()`, separating `413` (too large) from `400` (read error).
+
+### 3.9 `main` Branch Cutover and CI / Image Governance
+
+- **`main` as product line**: after 200+ commits of sustained product work, both repos
+  switched default branches from `feature/geosite` to `main` (archiving old snapshots).
+  `origin` remains pointed at upstream (`smartdns/smartdns` and `smartdns/smartdns-webui`)
+  for continued syncing.
+- **Manual-only CI**: day-to-day builds and tests run in local Docker; GitHub Actions and
+  Dependabot in both repos are set to `workflow_dispatch` / paused to avoid redundant cloud
+  runs.
+- **Release image contract**: `Dockerfile.release` keeps `/smartdns/www` baked inside the
+  image instead of declaring it as a volume so upgrades are never frozen by stale volumes.

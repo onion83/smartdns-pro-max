@@ -39,6 +39,8 @@ fi
 
 cd "${OPENSSL_SRC}"
 
+OPENSSL_TRIM_FLAGS="no-deprecated no-engine no-legacy no-idea no-camellia no-seed no-whirlpool no-rc2 no-rc4 no-rc5 no-md2 no-md4 no-mdc2 no-bf no-cast no-ripemd no-sm2 no-sm3 no-sm4 no-aria no-blake2 no-scrypt no-srp no-psk no-comp no-cms no-ts no-ocsp no-ct no-dso"
+
 # Build static library
 if [ "${BUILD_MODE}" = "static" ] || [ "${BUILD_MODE}" = "both" ]; then
     echo "=== Building OpenSSL ${OPENSSL_VERSION} (static, install to ${INSTALL_DIR}) ==="
@@ -50,13 +52,15 @@ if [ "${BUILD_MODE}" = "static" ] || [ "${BUILD_MODE}" = "both" ]; then
         no-shared \
         no-tests \
         no-docs \
+        ${OPENSSL_TRIM_FLAGS} \
         linux-musl-generic 2>/dev/null \
         || ./Configure \
             --prefix="${INSTALL_DIR}" \
             --openssldir="${INSTALL_DIR}/ssl" \
             no-shared \
             no-tests \
-            no-docs
+            no-docs \
+            ${OPENSSL_TRIM_FLAGS}
 
     echo "Building static (jobs=${JOBS})..."
     make -j"${JOBS}" > /dev/null 2>&1

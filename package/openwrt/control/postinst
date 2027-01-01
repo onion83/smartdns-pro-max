@@ -20,6 +20,7 @@ chmod +x /etc/init.d/smartdns
 mkdir -p /var/etc/smartdns/
 
 [ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+mkdir -p /etc/smartdns/data /etc/smartdns/geosite /var/lib/smartdns
 # On slow flash the new files are still being written: finish while the old process answers DNS.
 sync
 # apk runs only this script on an upgrade; restart so the new version runs

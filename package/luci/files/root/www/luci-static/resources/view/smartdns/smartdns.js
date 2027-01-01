@@ -1294,6 +1294,13 @@ return view.extend({
 			o.datatype = "port";
 			o.depends('ui', '1');
 
+			o = ms.taboption("general", form.Value, "ui_data_dir", _("Web UI Data Directory"),
+				_("Directory of the SmartDNS database, cache and geosite data, for example on an overlay or USB disk. "
+					+ "Empty means /etc/smartdns/data."));
+			o.placeholder = "/etc/smartdns/data";
+			o.depends('ui', '1');
+			o.retain = true;
+
 			o = ms.taboption("general", form.Value, "ui_log_dir", _("Web UI Log Directory"),
 				_("Directory of the query log database, for example on a USB disk. Empty means /var/lib/smartdns, in RAM and lost at a reboot. "
 					+ "Changing it starts an empty log in the new place."));

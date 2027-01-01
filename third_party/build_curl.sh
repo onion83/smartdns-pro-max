@@ -70,7 +70,7 @@ else
     OPENSSL_OPT="--without-openssl"
 fi
 
-COMMON_OPTS="--disable-debug --disable-ares --disable-ldap --disable-ldaps --disable-rtsp --disable-dict --disable-telnet --disable-tftp --disable-pop3 --disable-imap --disable-smb --disable-gopher --disable-mqtt --disable-manual --disable-docs --without-librtmp --without-libgsasl --without-libssh2 --without-libpsl ${OPENSSL_OPT}"
+COMMON_OPTS="--disable-debug --disable-ares --disable-ftp --disable-smtp --disable-ldap --disable-ldaps --disable-rtsp --disable-dict --disable-telnet --disable-tftp --disable-pop3 --disable-imap --disable-smb --disable-gopher --disable-mqtt --disable-manual --disable-docs --without-librtmp --without-libgsasl --without-libssh2 --without-libpsl ${OPENSSL_OPT}"
 
 # Build static
 if [ "${BUILD_MODE}" = "static" ] || [ "${BUILD_MODE}" = "both" ]; then

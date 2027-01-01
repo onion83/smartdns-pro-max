@@ -97,7 +97,7 @@ build()
 			--info "arch:$ARCH" \
 			--info "license:GPL" \
 			--info "origin: https://github.com/smartdns/smartdns.git" \
-			--info "depends:libc smartdns" \
+			--info "depends:libc luci-base smartdns" \
 			--script "post-install:$ROOT/control/postinst" \
 			--script "post-upgrade:$ROOT/control/postinst" \
 			--script "pre-deinstall:$ROOT/control/prerm" \

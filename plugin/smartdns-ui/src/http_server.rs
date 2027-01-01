@@ -89,7 +89,7 @@ impl HttpServerConfig {
             http_root: HTTP_SERVER_DEFAULT_WWW_ROOT.to_string(),
             username: HTTP_SERVER_DEFAULT_USERNAME.to_string(),
             password: utils::hash_password(HTTP_SERVER_DEFAULT_PASSWORD, Some(1000)).unwrap(),
-            token_expired_time: 600,
+            token_expired_time: 259200,
             enable_cors: false,
             enable_terminal: false,
         }
@@ -112,15 +112,23 @@ impl HttpServerConfig {
     }
 
     pub fn load_config(&mut self, data_server: Arc<DataServer>) -> Result<(), Box<dyn Error>> {
-        if let Some(password) = data_server.get_config("smartdns-ui.password") {
-            self.password = password;
-        } else {
-            if let Some(password_from_file) =
-                data_server.get_server_config_from_file("smartdns-ui.password")
-            {
+        if let Some(password_from_file) =
+            data_server.get_server_config_from_file("smartdns-ui.password")
+        {
+            let reuse_existing = data_server
+                .get_config("smartdns-ui.password")
+                .filter(|stored| utils::verify_password(password_from_file.as_str(), stored));
+            if let Some(existing) = reuse_existing {
+                self.password = existing;
+            } else {
                 self.password =
                     utils::hash_password(password_from_file.as_str(), Some(10000)).unwrap();
+                let _ = data_server.set_config("smartdns-ui.password", &self.password);
             }
+        } else if let Some(password) = data_server.get_config("smartdns-ui.password") {
+            self.password = password;
+        } else {
+            let _ = data_server.set_config("smartdns-ui.password", &self.password);
         }
 
         if let Some(username) = data_server.get_server_config("smartdns-ui.user") {

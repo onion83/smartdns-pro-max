@@ -355,6 +355,132 @@ jobs:
           head -20 ui-list.txt
           wc -l ui-list.txt
 
+      - name: Pack extra packages (.deb / .ipk / .apk + luci)
+        if: matrix.kind != 'musl-docker'
+        continue-on-error: true
+        shell: bash
+        run: |
+          DATE="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          VER_PKG="$(TZ=Asia/Shanghai date +1.%Y.%m.%d-%H%M)"
+          GEOSITE_LICENSE=third_party/geosite/install/share/licenses/libgeosite/LICENSE
+          if [ "${{ matrix.kind }}" = "glibc" ]; then
+            DEB_FILE="smartdns-ui-linux-${{ matrix.arch }}-${DATE}.deb"
+            DEB_ROOT="stage-deb"
+            rm -rf "${DEB_ROOT}"
+            mkdir -p "${DEB_ROOT}/DEBIAN" \
+              "${DEB_ROOT}/usr/sbin" \
+              "${DEB_ROOT}/usr/lib/smartdns" \
+              "${DEB_ROOT}/usr/share/smartdns/wwwroot" \
+              "${DEB_ROOT}/etc/smartdns" \
+              "${DEB_ROOT}/etc/default" \
+              "${DEB_ROOT}/lib/systemd/system" \
+              "${DEB_ROOT}/var/lib/smartdns/geosite" \
+              "${DEB_ROOT}/var/cache/smartdns"
+            cp stage-ui/smartdns/smartdns "${DEB_ROOT}/usr/sbin/smartdns"
+            cp stage-ui/smartdns/smartdns_ui.so "${DEB_ROOT}/usr/lib/smartdns/smartdns_ui.so"
+            cp -a www-out/. "${DEB_ROOT}/usr/share/smartdns/wwwroot/"
+            cp -a examples/conf/. "${DEB_ROOT}/etc/smartdns/"
+            [ -f etc/default/smartdns ] && cp etc/default/smartdns "${DEB_ROOT}/etc/default/smartdns"
+            [ -f systemd/smartdns.service ] && cp systemd/smartdns.service "${DEB_ROOT}/lib/systemd/system/smartdns.service"
+            cp "$GEOSITE_LICENSE" "${DEB_ROOT}/usr/share/smartdns/LICENSE-libgeosite"
+            sed -i \
+              -e 's|/smartdns/conf/|/etc/smartdns/|g' \
+              -e 's|/smartdns/db|/var/lib/smartdns|g' \
+              -e 's|-data-dir /smartdns/geosite|-data-dir /var/lib/smartdns/geosite|g' \
+              -e 's|/smartdns/cache|/var/cache/smartdns|g' \
+              -e 's|/smartdns/smartdns_ui.so|/usr/lib/smartdns/smartdns_ui.so|g' \
+              -e 's|/smartdns/www|/usr/share/smartdns/wwwroot|g' \
+              "${DEB_ROOT}"/etc/smartdns/*.conf
+            chmod 0755 "${DEB_ROOT}/usr/sbin/smartdns"
+            cat > "${DEB_ROOT}/DEBIAN/postinst" <<EOF
+          #!/bin/sh
+          set -e
+          if [ "$1" = "configure" ] && command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+          fi
+          exit 0
+          EOF
+            chmod 0755 "${DEB_ROOT}/DEBIAN/postinst"
+            cat > "${DEB_ROOT}/DEBIAN/conffiles" <<EOF
+          /etc/smartdns/smartdns.conf
+          /etc/smartdns/dns-upstream.conf
+          /etc/smartdns/geosite-db.conf
+          /etc/smartdns/geosite-list.conf
+          EOF
+            cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
+          Package: smartdns-pro-max
+          Version: ${VER_PKG}
+          Section: net
+          Priority: optional
+          Architecture: ${{ matrix.arch }}
+          Depends: libc6, libgcc-s1, ca-certificates
+          Conflicts: smartdns
+          Replaces: smartdns
+          Maintainer: onion83 <noreply@github.com>
+          Description: SmartDNS Pro Max server with WebUI plugin
+          EOF
+            dpkg-deb --root-owner-group --build "${DEB_ROOT}" "${DEB_FILE}"
+            ls -lh "${DEB_FILE}"
+          elif [ "${{ matrix.kind }}" = "musl" ]; then
+            APK_VER="$(echo "${VER_PKG}" | sed 's/[-]/-r/')"
+            OW_ARCH="$( [ "${{ matrix.arch }}" = "amd64" ] && echo "x86_64" || echo "aarch64" )"
+            OW_ROOT="stage-ow"
+            rm -rf "${OW_ROOT}"
+            mkdir -p "${OW_ROOT}/control" "${OW_ROOT}/root/usr/sbin" \
+              "${OW_ROOT}/root/usr/lib/smartdns" \
+              "${OW_ROOT}/root/usr/share/smartdns/wwwroot" \
+              "${OW_ROOT}/root/etc/smartdns/data" \
+              "${OW_ROOT}/root/etc/smartdns/geosite" \
+              "${OW_ROOT}/root/etc/smartdns/domain-set" \
+              "${OW_ROOT}/root/etc/smartdns/ip-set" \
+              "${OW_ROOT}/root/etc/smartdns/conf.d" \
+              "${OW_ROOT}/root/etc/smartdns/download" \
+              "${OW_ROOT}/root/var/lib/smartdns" \
+              "${OW_ROOT}/ids/etc"
+            cp -a package/openwrt/control/* "${OW_ROOT}/control/"
+            cp package/openwrt/debian-binary "${OW_ROOT}/"
+            cp -a package/openwrt/files/. "${OW_ROOT}/root/"
+            cp package/openwrt/address.conf package/openwrt/blacklist-ip.conf \
+              package/openwrt/custom.conf package/openwrt/domain-block.list \
+              package/openwrt/domain-forwarding.list "${OW_ROOT}/root/etc/smartdns/"
+            cp examples/conf/dns-upstream.conf examples/conf/geosite-db.conf "${OW_ROOT}/root/etc/smartdns/"
+            sed -i 's|-data-dir /smartdns/geosite|-data-dir /etc/smartdns/geosite|g' "${OW_ROOT}/root/etc/smartdns/geosite-db.conf"
+            cp stage-ui/smartdns/smartdns "${OW_ROOT}/root/usr/sbin/smartdns"
+            cp stage-ui/smartdns/smartdns_ui.so "${OW_ROOT}/root/usr/lib/smartdns/smartdns_ui.so"
+            cp -a www-out/. "${OW_ROOT}/root/usr/share/smartdns/wwwroot/"
+            cp "$GEOSITE_LICENSE" "${OW_ROOT}/root/usr/share/smartdns/LICENSE-libgeosite"
+            chmod +x "${OW_ROOT}/root/usr/sbin/smartdns" "${OW_ROOT}/root/etc/init.d/smartdns" "${OW_ROOT}/control/"*
+            chmod -R go-w "${OW_ROOT}/root"
+            sed -i "s/^Architecture.*/Architecture: ${OW_ARCH}/" "${OW_ROOT}/control/control"
+            sed -i "s/^Version:.*/Version: ${VER_PKG}/" "${OW_ROOT}/control/control"
+            sed -i "s/^Depends:.*/Depends: libc/" "${OW_ROOT}/control/control"
+            (cd "${OW_ROOT}/control" && tar zcf ../control.tar.gz --owner=0 --group=0 ./)
+            tar zcf "${OW_ROOT}/data.tar.gz" -C "${OW_ROOT}/root" --owner=0 --group=0 .
+            tar zcf "smartdns-ui-linux-${{ matrix.arch }}-${DATE}.ipk" -C "${OW_ROOT}" --owner=0 --group=0 ./control.tar.gz ./data.tar.gz ./debian-binary
+            echo "root:x:$(id -u):$(id -g)::/:" > "${OW_ROOT}/ids/etc/passwd"
+            echo "root:x:$(id -g):" > "${OW_ROOT}/ids/etc/group"
+            apk --root "${OW_ROOT}/ids" mkpkg \
+              --info "name:smartdns" \
+              --info "version:${APK_VER}" \
+              --info "description:SmartDNS Pro Max Server with WebUI" \
+              --info "arch:${OW_ARCH}" \
+              --info "license:GPL-3.0-or-later" \
+              --info "origin:https://github.com/onion83/smartdns-pro-max.git" \
+              --info "depends:libc" \
+              --script "post-install:${OW_ROOT}/control/postinst" \
+              --script "post-upgrade:${OW_ROOT}/control/postinst" \
+              --script "pre-deinstall:${OW_ROOT}/control/prerm" \
+              --files "${OW_ROOT}/root/" \
+              --output "smartdns-ui-linux-${{ matrix.arch }}-${DATE}.apk"
+            if [ "${{ matrix.arch }}" = "amd64" ]; then
+              mkdir -p luci-out
+              sh package/build-pkg.sh --platform luci --outputdir luci-out
+              for f in luci-out/luci-app-smartdns.*.ipk; do [ -e "$f" ] && mv "$f" "luci-app-smartdns-${DATE}.ipk"; done
+              for f in luci-out/luci-app-smartdns.*.apk; do [ -e "$f" ] && mv "$f" "luci-app-smartdns-${DATE}.apk"; done
+            fi
+            ls -lh smartdns-ui-linux-*.ipk smartdns-ui-linux-*.apk luci-app-smartdns-*.ipk luci-app-smartdns-*.apk 2>/dev/null || true
+          fi
+
       # arm64-musl cannot use a job container: GitHub does not support
       # JavaScript actions in Alpine containers on Arm64 runners. So
       # this job runs on the host and drives Alpine through docker;
@@ -547,7 +673,9 @@ jobs:
               --title "${TAG}" \
               --notes-file release-notes.md \
               || true
-          gh release upload "${TAG}" "${PKG_PLAIN}" "${PKG_UI}" --clobber
+          shopt -s nullglob
+          EXTRA_PKGS=(smartdns-ui-linux-*.deb smartdns-ui-linux-*.ipk smartdns-ui-linux-*.apk luci-app-smartdns-*.ipk luci-app-smartdns-*.apk)
+          gh release upload "${TAG}" "${PKG_PLAIN}" "${PKG_UI}" "${EXTRA_PKGS[@]}" --clobber
           # Refresh the notes even when the release already existed
           # (same-day re-run): every job computes identical notes,
           # so concurrent identical edits are harmless.

@@ -2,6 +2,25 @@
 
 > SmartDNS Pro Max（`main` 分支）变更记录。按日期倒序排列。
 
+## 2027-01-02：上游合并、登录态稳定性修复、打包扩展与 WebUI 改进
+
+- **合并上游**（`8cc92173`、`72acadb`）：
+  - 后端合入 `smartdns/smartdns` 至 `dba9b1e9`（含 DoQ/DNS 数据包边界检查、`getopt` 状态重置、`qpack` 头格式化、ALPN 支持、`server -set-mark` 十六进制/八进制支持及 OpenWrt 订阅脚本整合）。
+  - 前端同步 `smartdns/smartdns-webui` 至 `6760546`，保留 Pro Max 定制树。
+- **WebUI 登录态与插件优化**：
+  - 修复服务重启后默认密码哈希重新随机加盐导致会话失效的问题，密码读取优先级调整为「配置文件 → 数据库 → 持久化默认哈希」。
+  - 默认 JWT 会话有效期调整为 3 天（`259200s`）。
+  - `smartdns-ui` 默认 release profile 启用 `lto`、`opt-level = "z"`、`strip` 与 `codegen-units = 1`。
+  - 静态 OpenSSL 与 libcurl 构建脚本新增协议与算法裁剪选项。
+- **OpenWrt / LuCI 与多格式打包**：
+  - LuCI 新增 `ui_data_dir` 数据目录配置与中文翻译，补齐 `luci-base` 依赖；OpenWrt 默认 `custom.conf` 引入 `dns-upstream.conf` 与 `geosite-db.conf`。
+  - `build-packages.yml` 新增 `.deb`（含 systemd unit、`conffiles` 与 `root` 属主打包）、OpenWrt `.ipk` / `.apk` 及 `luci-app-smartdns` 独立打包步骤。
+  - 修复安装脚本变量拼写与运行目录预建逻辑。
+- **WebUI 交互改进**（`smartdns-webui` 同步更新）：
+  - GeoSite 数据库信息栏支持指标变动彩虹渐变动画（3.6s）与右上角增量角标（9s 淡入淡出）。
+  - 缓存域名弹窗支持「剩余时间（TTL）」排序、「类型」与「域名（按根域名分组）」前端过滤（桌面端与窄屏均可用），支持搜索关键字联动计数与一键重置全部条件。
+  - 数据库维护弹窗的恢复命令框右上角新增复制按钮（兼容 HTTP 与弹窗焦点场景）。
+
 ## 2026-12-28：主分支切换、上游合并与功能改进
 
 - **主分支与 CI**：两仓默认分支统一为 `main`；GitHub Actions 调整为仅手动触发，`dependabot.yml` 停用自动更新 PR。

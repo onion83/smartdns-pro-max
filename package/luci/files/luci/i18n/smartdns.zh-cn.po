@@ -784,6 +784,12 @@ msgstr "正在启动"
 msgid "Web UI Port"
 msgstr "Web 界面端口"
 
+msgid "Web UI Data Directory"
+msgstr "Web 界面数据目录"
+
+msgid "Directory of the SmartDNS database, cache and geosite data, for example on an overlay or USB disk. Empty means /etc/smartdns/data."
+msgstr "SmartDNS 数据库、缓存和 Geosite 数据目录（例如 overlay 或 U 盘）。留空默认使用 /etc/smartdns/data。"
+
 msgid "Web UI Log Directory"
 msgstr "Web 界面日志目录"
 

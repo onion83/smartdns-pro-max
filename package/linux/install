@@ -105,22 +105,27 @@ install_files()
 		return 1
 	fi
 
-	install -v -d $SMARTDNS_PLUIGN_DIR
+	install -v -d $SMARTDNS_PLUGIN_DIR
 	if [ $? -ne 0 ]; then
 		return 1
 	fi
 
-	install -v -t $SMARTDNS_PLUIGN_DIR $INST_DIR/usr/local/lib/smartdns/smartdns_ui.so
+	install -v -t $SMARTDNS_PLUGIN_DIR $INST_DIR/usr/local/lib/smartdns/smartdns_ui.so
 	if [ $? -ne 0 ]; then
 		echo "smartdns-ui plugin not found, skipping copy."
 	fi
 
 	if [ -d "$INST_DIR/usr/local/lib/smartdns" ]; then
-		cp $INST_DIR/usr/local/lib/smartdns/* $SMARTDNS_PLUIGN_DIR/ -a
+		cp $INST_DIR/usr/local/lib/smartdns/* $SMARTDNS_PLUGIN_DIR/ -a
 		if [ $? -ne 0 ]; then
 			echo "Failed to copy smartdns library files."
 			return 1
 		fi
+	fi
+
+	install -v -d $PREFIX/var/lib/smartdns $PREFIX/var/lib/smartdns/geosite $PREFIX/var/cache/smartdns
+	if [ $? -ne 0 ]; then
+		return 1
 	fi
 
 	if [ -d "$INST_DIR/usr/share/smartdns/wwwroot/" ]; then
@@ -245,7 +250,7 @@ init_dir()
 	SMARTDNS_CONF_DIR=$PREFIX/etc/smartdns
 	SMARTDNS_INIT_DIR=$PREFIX/etc/init.d
 	SMARTDNS_UI_WWWROOT=$PREFIX/usr/share/smartdns/wwwroot
-	SMARTDNS_PLUIGN_DIR=$PREFIX/usr/local/lib/smartdns
+	SMARTDNS_PLUGIN_DIR=$PREFIX/usr/local/lib/smartdns
 
 	which systemctl >/dev/null 2>&1
 	ISSYSTEMD="$?"
